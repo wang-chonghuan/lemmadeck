@@ -859,6 +859,82 @@ def _assemble_verdict(
             report.failures.append(f"小节边界: {item['message']}")
 
 
+EX_MARKER = re.compile(r"<!--\s*ex\s+(\S+?)\s*(?:open|cont)?\s*-->")
+DUPLICATE_NUMBERS = re.compile(r"重复[^\[]*\[([^\]]*)\]")
+
+
+def _duplicate_numbers(error: str) -> list[str]:
+    """从一条 assemble 失败里取出它点名的重复题号；取不出来就是空的。"""
+    match = DUPLICATE_NUMBERS.search(error)
+    if not match:
+        return []
+    return sorted(set(re.findall(r"\d+", match.group(1))), key=int)
+
+
+def _pages_by_exercise(book_dir: Path, pdf_pages: list[int]) -> dict[str, list[int]]:
+    """本次范围内每个题号出现在哪几页的 page.md 里（页码升序）。"""
+    index: dict[str, list[int]] = {}
+    for page in pdf_pages:
+        try:
+            text = (book_dir / "pages" / f"{page:04d}" / "page.md").read_text(
+                encoding="utf-8",
+            )
+        except OSError:
+            continue
+        for number in EX_MARKER.findall(text):
+            if page not in index.setdefault(number, []):
+                index[number].append(page)
+    return index
+
+
+def _route_page_content_failures(
+    args, plan: dict, report: Report, book_dir: Path,
+) -> int:
+    """装订报的「题号重复」是模型写错了页面文本，必须回灌到那一页的单元。
+
+    为什么存在（STEMROBIN-192 真跑 3m/math3-c2-ex1 时暴露的）：
+    原先 SKILL.md 把 `assemble` 整类归为「机械失败」直接报给人。但装订的对账红里有一类
+    恰恰是**模型写错了**——`内部题目标识重复: ['16']` 就是某一页把跨页题的
+    `<!-- ex 16 open -->` 写成了 `<!-- ex 16 -->`。它不是工具问题也不是数据问题，
+    而走机械通道意味着：再跑同一条命令只会同样失败，循环永远出不去。
+    而这一类正是 STEMROBIN-191 连丢三课的那一类。
+
+    只回灌**能确定归属**的：失败点名的题号在本次范围的某一页里真的出现过。
+    `题号缺号` 按定义找不到那个号（号就是没有），归属不了，仍然硬停——它要么是
+    某一页没被消费、要么是页码范围不对，两者都要人看。
+    一旦有一条归属不了就全部硬停、不派任何子代理：派出去也白花钱，
+    那条归属不了的红照样挡着这一课。
+    """
+    if not report.failures:
+        return 0
+    index = _pages_by_exercise(book_dir, plan["pdf_pages"])
+    routed: dict[int, list[str]] = {}
+    for error in report.failures:
+        numbers = [item for item in _duplicate_numbers(error) if index.get(item)]
+        if not numbers:
+            return 0
+        for number in numbers:
+            pages = index[number]
+            # `open`/`cont` 的约定是**靠前那一页**声明 open，所以修在首页，
+            # 由一个子代理独写，不让两个子代理各改一半同一道跨页题。
+            others = "、".join(f"PDF 第 {item} 页" for item in pages[1:])
+            routed.setdefault(pages[0], []).append(
+                error + (f"（题号 {number} 还出现在 {others}）" if others else ""),
+            )
+    report.gate = GATE_PAGES
+    for page, failures in sorted(routed.items()):
+        if not _add_unit(
+            report, args.book, plan["card"], f"page-{page:04d}", "page",
+            f"修 {args.book} 的 PDF 第 {page} 页（装订对账不过）",
+            _page_brief_body(args, plan, page), failures,
+        ):
+            report.gate = None
+            report.units = []
+            return 0
+    report.failures = []
+    return len(routed)
+
+
 def phase_assemble(args, plan: dict, report: Report) -> bool:
     book_dir = ARTIFACTS / args.book
     report.phase = "assemble"
@@ -902,6 +978,13 @@ def phase_assemble(args, plan: dict, report: Report) -> bool:
         )
 
     _assemble_verdict(book_dir, plan, report, completed)
+    routed = _route_page_content_failures(args, plan, report, book_dir)
+    if routed:
+        report.step(
+            "P2 装订", False,
+            f"{plan['card']}: {routed} 页的页面文本要改，已回灌到页单元",
+        )
+        return False
     report.step("P2 装订", not report.failures, f"{plan['card']}")
     return not report.failures
 

@@ -385,6 +385,116 @@ class UnitBriefTest(unittest.TestCase):
         self.assertIn("不要用 fork", out)
 
 
+class AssembleContentRoutingTest(unittest.TestCase):
+    """装订报的「题号重复」必须回灌到那一页的单元，不能当机械失败硬停。
+
+    这一条是真跑 3m/math3-c2-ex1 时暴露的：驱动把 `内部题目标识重复: ['16']`
+    当成机械失败报给人，而它恰恰是某一页把跨页题的 `<!-- ex 16 open -->` 写成了
+    `<!-- ex 16 -->`。走机械通道就意味着再跑同一条命令只会同样失败——循环卡死，
+    而这正是 STEMROBIN-191 连丢三课的那一类失败。
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self._work, self._body = p2l.WORK, p2l._page_brief_body
+        p2l.WORK = self.root / "work"
+        p2l._page_brief_body = lambda a, plan, page: f"body p{page}"
+        self.book_dir = self.root / "3m"
+        for page, markers in (
+            (69, ["<!-- ex 13 open -->"]),
+            (70, ["<!-- ex 13 cont -->", "<!-- ex 15 -->", "<!-- ex 16 -->"]),
+            (71, ["<!-- ex 16 cont -->", "<!-- ex 17 -->"]),
+        ):
+            directory = self.book_dir / "pages" / f"{page:04d}"
+            directory.mkdir(parents=True)
+            (directory / "page.md").write_text("\n".join(markers), encoding="utf-8")
+
+    def tearDown(self) -> None:
+        p2l.WORK, p2l._page_brief_body = self._work, self._body
+        self.tmp.cleanup()
+
+    def plan(self) -> dict:
+        return {"card": "math3-c2-ex1", "pdf_pages": [69, 70, 71]}
+
+    def route(self, failures: list[str]) -> tuple[p2l.Report, int]:
+        report = p2l.Report(book="3m", edition="modern-us-neutral")
+        report.failures = list(failures)
+        routed = p2l._route_page_content_failures(
+            args(lesson="math3-c2-ex1"), self.plan(), report, self.book_dir,
+        )
+        return report, routed
+
+    def test_duplicate_numbers_are_read_off_both_error_shapes(self) -> None:
+        self.assertEqual(
+            p2l._duplicate_numbers("巩固练习: 内部题目标识重复: ['16']"), ["16"],
+        )
+        self.assertEqual(
+            p2l._duplicate_numbers("笔算下列各题：(g2): 题号重复: [16, 18]"),
+            ["16", "18"],
+        )
+        # 缺号与小节边界点不出哪一页写错了，所以归属不了，必须留给人
+        self.assertEqual(p2l._duplicate_numbers("题号缺号（页段 64-68）: [17]"), [])
+        self.assertEqual(p2l._duplicate_numbers("小节边界: 本卡没覆盖下一张卡首页"), [])
+
+    def test_the_index_maps_a_number_to_every_page_carrying_it(self) -> None:
+        index = p2l._pages_by_exercise(self.book_dir, [69, 70, 71])
+        self.assertEqual(index["16"], [70, 71])
+        self.assertEqual(index["13"], [69, 70])
+        self.assertEqual(index["17"], [71])
+
+    def test_a_cross_page_duplicate_goes_to_the_earlier_page_alone(self) -> None:
+        """`open` 要加在靠前那一页，所以只派一个子代理——两个会各改一半同一道题。"""
+        report, routed = self.route(["装订: 巩固练习: 内部题目标识重复: ['16']"])
+        self.assertEqual(routed, 1)
+        self.assertEqual(report.gate, p2l.GATE_PAGES)
+        self.assertEqual([unit["id"] for unit in report.units], ["page-0070"])
+        # 回灌掉的失败不能再留在硬失败里，否则退出码还是 1，循环照样出不去
+        self.assertEqual(report.failures, [])
+        text = (p2l.WORK / "3m/math3-c2-ex1/units/page-0070.md").read_text()
+        self.assertIn("内部题目标识重复", text)
+        # 跨页题的另一半在哪，brief 里必须写出来
+        self.assertIn("PDF 第 71 页", text)
+
+    def test_an_unattributable_failure_keeps_everything_a_hard_stop(self) -> None:
+        """一条归属不了就全部硬停：派出去也白花钱，那条红照样挡着这一课。"""
+        failures = [
+            "装订: 巩固练习: 内部题目标识重复: ['16']",
+            "装订: 题号缺号（页段 64-68）: [19]",
+        ]
+        report, routed = self.route(failures)
+        self.assertEqual(routed, 0)
+        self.assertIsNone(report.gate)
+        self.assertEqual(report.units, [])
+        self.assertEqual(report.failures, failures)
+
+    def test_a_number_outside_our_pages_is_not_routed(self) -> None:
+        report, routed = self.route(["装订: 题号重复: [99]"])
+        self.assertEqual(routed, 0)
+        self.assertIsNone(report.gate)
+        self.assertEqual(report.failures, ["装订: 题号重复: [99]"])
+
+    def test_a_mechanical_failure_is_still_a_mechanical_failure(self) -> None:
+        report, routed = self.route(["vectorize: potrace 没装"])
+        self.assertEqual(routed, 0)
+        self.assertIsNone(report.gate)
+        self.assertEqual(report.failures, ["vectorize: potrace 没装"])
+
+    def test_exhausted_retries_do_not_leave_a_half_set_gate(self) -> None:
+        """重试用光时 `_add_unit` 变硬停；gate 和 units 不能留着半套。"""
+        for _ in range(p2l.UNIT_MAX_ATTEMPTS):
+            p2l._add_unit(
+                p2l.Report(book="3m", edition="modern-us-neutral"),
+                "3m", "math3-c2-ex1", "page-0070", "page", "t", "b",
+            )
+        report, routed = self.route(["装订: 巩固练习: 内部题目标识重复: ['16']"])
+        self.assertEqual(routed, 0)
+        self.assertIsNone(report.gate)
+        self.assertEqual(report.units, [])
+        self.assertTrue(report.stops)
+        self.assertEqual(report.failures, ["装订: 巩固练习: 内部题目标识重复: ['16']"])
+
+
 class PreviousPageTailTest(unittest.TestCase):
     def test_absent_previous_page_yields_nothing(self) -> None:
         self.assertEqual(p2l._previous_page_tail("3m", 1), "")
