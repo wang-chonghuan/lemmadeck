@@ -28,6 +28,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -1351,7 +1352,13 @@ def phase_figures(args, plan: dict, report: Report) -> bool:
             _json_or_none(review_path.read_text(encoding="utf-8"))
             if review_path.is_file() else None
         )
-        if review is None:
+        # 验收是对**某一版** spec 的判断，spec 一改它就作废。不比对就有两种错：
+        # 一个 fail 会在 spec 已经改好之后，把同一份 brief 再派一遍（单元只能回报
+        # 「早就修好了」，白花一轮）；一个 pass 会替一版没人看过的渲染背书，
+        # 正是「只看文件在不在」那个洞。所以先比 sha，再看 status。
+        reviewed_sha = ((review or {}).get("spec") or {}).get("sha256")
+        spec_sha = hashlib.sha256(spec_path.read_bytes()).hexdigest()
+        if review is None or reviewed_sha != spec_sha:
             # 机械判据全绿，只剩「像不像原书」那一眼：单独一段，不与写 spec 同一个
             # 子代理，否则写 spec 的那个上下文要一直留到验收完。
             todo.append((figure, [], "review"))

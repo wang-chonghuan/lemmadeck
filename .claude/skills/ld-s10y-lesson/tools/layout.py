@@ -22,6 +22,11 @@ ROW_INK_MIN_RATIO = 0.008    # 行墨迹占版心宽比例低于此值视为空�
 COLUMN_STREAK_RATIO = 0.5    # 一列墨迹占全页高比例高于此值视为书脊/扫描竖条，不是字
 MIN_BAND_HEIGHT = 3          # 保留拆成上下笔画的短标号（如表格前单独一行的 а)）
 MIN_BAND_WIDTH = 14          # Retain a single printed quotient digit.
+# 一条行带的墨迹全部落在页面左/右外缘以内时，它是扫描到的纸边或装订黑楔，不是印刷行。
+# 判据取「够不到版心」而不是「贴着页边」：正文行必然伸进版心（实测 3m 印刷页 73–79
+# 最短的真行也到 x=644），而黑楔止于 x≤107，两者之间差 6 倍，取页宽 10% 作界。
+# 不能改成按绝对位置裁边：黑楔宽到 107px，而版心左缘的题号就起于 x≈122。
+MARGIN_BAND_RATIO = 0.10
 # 只用来把同一行里断开的笔画（分式、上下标、页码的点）接回去。不能取大：取 0.6
 # 会把行距紧的相邻几行并成一行，数出来的行数就少了。
 GLYPH_GAP_FACTOR = 0.4       # Keep captions separate from the following printed row.
@@ -99,6 +104,8 @@ def grid_overlay(png: Path, out: Path, step: int = GRID) -> Path:
 
 def _row_fragments(ink: np.ndarray, content_w: int) -> list[tuple[int, int]]:
     counts = ink.sum(axis=1)
+    body_lo = MARGIN_BAND_RATIO * ink.shape[1]
+    body_hi = (1.0 - MARGIN_BAND_RATIO) * ink.shape[1]
     raw = []
     for a, b in _runs(counts > 8):
         if b - a + 1 < MIN_BAND_HEIGHT:
@@ -108,7 +115,13 @@ def _row_fragments(ink: np.ndarray, content_w: int) -> list[tuple[int, int]]:
             not xs.size or xs[-1] - xs[0] + 1 > 0.08 * content_w
         ):
             continue
-        if xs.size and xs[-1] - xs[0] + 1 >= MIN_BAND_WIDTH:
+        if not xs.size:
+            continue
+        # 够不到版心的行带是纸边/黑楔，不是印刷行。留着它，行数对账会凭空多出一行，
+        # 而页面上并没有那一行可写——单元只能靠伪造内容去凑，所以必须在这里挡掉。
+        if xs[-1] < body_lo or xs[0] > body_hi:
+            continue
+        if xs[-1] - xs[0] + 1 >= MIN_BAND_WIDTH:
             raw.append((a, b))
     return raw
 

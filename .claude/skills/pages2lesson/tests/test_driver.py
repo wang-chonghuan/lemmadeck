@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 import tempfile
@@ -615,9 +616,18 @@ class FigureStageTest(unittest.TestCase):
         p2l._figure_tool_errors = self._errors
         self.tmp.cleanup()
 
-    def write_spec(self) -> None:
+    def write_spec(self, body: str = '{"mode": "deterministic"}') -> None:
         self.spec.parent.mkdir(parents=True, exist_ok=True)
-        self.spec.write_text('{"mode": "deterministic"}', encoding="utf-8")
+        self.spec.write_text(body, encoding="utf-8")
+
+    def write_review(self, status: str, notes: str = "", spec_sha: str | None = None) -> None:
+        """验收文件记着它判的是哪一版 spec——驱动靠这个 sha 判它有没有过期。"""
+        if spec_sha is None:
+            spec_sha = hashlib.sha256(self.spec.read_bytes()).hexdigest()
+        self.review.write_text(json.dumps({
+            "status": status, "notes": notes,
+            "spec": {"path": str(self.spec), "sha256": spec_sha},
+        }), encoding="utf-8")
 
     def run_phase(self) -> p2l.Report:
         report = p2l.Report(book="3m", edition="modern-us-neutral")
@@ -656,9 +666,7 @@ class FigureStageTest(unittest.TestCase):
 
     def test_a_failed_review_goes_back_to_the_spec_stage_with_its_notes(self) -> None:
         self.write_spec()
-        self.review.write_text(json.dumps({
-            "status": "fail", "notes": "右边少了一个方格条",
-        }), encoding="utf-8")
+        self.write_review("fail", "右边少了一个方格条")
         report = self.run_phase()
         self.assertEqual([unit["id"] for unit in report.units], ["figure-fig-1"])
         brief = (p2l.REPO / report.units[0]["brief"]).read_text()
@@ -675,10 +683,32 @@ class FigureStageTest(unittest.TestCase):
 
     def test_a_passing_review_closes_the_phase(self) -> None:
         self.write_spec()
-        self.review.write_text(json.dumps({"status": "pass"}), encoding="utf-8")
+        self.write_review("pass")
         report = self.run_phase()
         self.assertTrue(self.ok)
         self.assertEqual(report.units, [])
+
+    def test_a_review_of_an_older_spec_is_redone_not_rewritten(self) -> None:
+        """spec 改过之后那条 fail 就作废了：再派写 spec 的单元只会收到
+        「早就修好了」。实测 3m/math3-c3-s1 的 tbl-p0079-01 / tbl-p0083-01
+        就是这样各空转一轮。"""
+        self.write_spec()
+        self.write_review("fail", "格线盖住了空地", spec_sha="0" * 64)
+        report = self.run_phase()
+        self.assertFalse(self.ok)
+        self.assertEqual(
+            [unit["id"] for unit in report.units], ["figure-fig-1-review"],
+        )
+
+    def test_a_pass_recorded_against_an_older_spec_does_not_close_the_phase(self) -> None:
+        """这一条是防线那一半：过期的 pass 会替一版没人看过的渲染背书。"""
+        self.write_spec()
+        self.write_review("pass", spec_sha="0" * 64)
+        report = self.run_phase()
+        self.assertFalse(self.ok)
+        self.assertEqual(
+            [unit["id"] for unit in report.units], ["figure-fig-1-review"],
+        )
 
 
 class PreviousPageTailTest(unittest.TestCase):
