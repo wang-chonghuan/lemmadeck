@@ -1,0 +1,188 @@
+{
+  "schema": "ld-s10y-image/figure-spec@2",
+  "id": "tbl-p0081-01",
+  "mode": "deterministic",
+  "description": "On one sheet of squared paper two rectangles are marked off along the same six rows: a narrow one three squares wide and a wide one twelve squares wide, so the learner can count each rectangle's squares either row by row or column by column and see that both ways give the same total.",
+  "source": {
+    "image": {
+      "path": "ssot-resources/soviet10year-textbooks/artifacts/3m/figures/tbl-p0081-01.png",
+      "sha256": "ebd45afd6b9686bb15740bd44767508539acc005b4d4268762ca6c478d97e488"
+    },
+    "authoritativeText": [
+      {
+        "lesson": "math3-c3-s1",
+        "exercise": "357",
+        "text": "357. 用两种方法数一数上面每个图形中有多少格。"
+      }
+    ],
+    "inventory": [
+      {
+        "id": "inv-sheet",
+        "description": "A heavily framed sheet of squared paper, 21 squares across and 8 squares down; the top row, the bottom row, the two leftmost columns and the two rightmost columns carry no marking.",
+        "objects": ["sheet-grid", "sheet-frame"],
+        "assertions": ["sheet-dimensions"],
+        "requires": ["gridDimensions"]
+      },
+      {
+        "id": "inv-shape-a",
+        "description": "The left marked rectangle, drawn with a dot in every square: 3 squares wide and 6 squares tall, 18 squares in all. It starts in the third column from the left and occupies rows 2 through 7 of the sheet.",
+        "objects": ["shape-a-fill", "shape-a-grid"],
+        "assertions": ["shape-a-dimensions", "shape-a-offset", "shape-a-corner-inside"],
+        "requires": ["gridDimensions"]
+      },
+      {
+        "id": "inv-shape-b",
+        "description": "The right marked rectangle, filled with a dense hatch: 12 squares wide and 6 squares tall, 72 squares in all. It occupies the same rows 2 through 7 as the left rectangle, separated from it by two blank columns, and is followed by two blank columns.",
+        "objects": ["shape-b-fill", "shape-b-grid"],
+        "assertions": ["shape-b-dimensions", "shape-b-gap", "shape-b-corner-inside"],
+        "requires": ["gridDimensions"]
+      }
+    ]
+  },
+  "canvas": {
+    "width": 880,
+    "height": 360,
+    "boundingBox": [-0.5, 8.5, 21.5, -0.5],
+    "background": "paper"
+  },
+  "display": {
+    "layout": "inline",
+    "purpose": "instructional",
+    "maxWidthPx": 640,
+    "minTextPx": 16,
+    "widths": [331, 640]
+  },
+  "objects": [
+    {
+      "id": "sheet-origin",
+      "type": "point",
+      "at": [0, 0],
+      "visible": false
+    },
+    {
+      "id": "shape-a-anchor",
+      "type": "point",
+      "at": [2, 1],
+      "visible": false
+    },
+    {
+      "id": "shape-b-anchor",
+      "type": "point",
+      "at": [7, 1],
+      "visible": false
+    },
+    {
+      "id": "shape-a-fill",
+      "type": "polygon",
+      "points": [[2, 1], [5, 1], [5, 7], [2, 7]],
+      "fill": "accentSoft",
+      "fillOpacity": 0.45,
+      "stroke": "ink",
+      "strokeWidth": 3
+    },
+    {
+      "id": "shape-b-fill",
+      "type": "polygon",
+      "points": [[7, 1], [19, 1], [19, 7], [7, 7]],
+      "fill": "accent",
+      "fillOpacity": 0.3,
+      "stroke": "ink",
+      "strokeWidth": 3
+    },
+    {
+      "id": "sheet-grid",
+      "type": "grid",
+      "xStep": 1,
+      "yStep": 1,
+      "xOffset": 0,
+      "yOffset": 0,
+      "bounds": [0, 8, 21, 0],
+      "stroke": "grid",
+      "strokeWidth": 2
+    },
+    {
+      "id": "shape-a-grid",
+      "type": "grid",
+      "xStep": 1,
+      "yStep": 1,
+      "xOffset": 0,
+      "yOffset": 0,
+      "bounds": [2, 7, 5, 1],
+      "stroke": "ink",
+      "strokeWidth": 3
+    },
+    {
+      "id": "shape-b-grid",
+      "type": "grid",
+      "xStep": 1,
+      "yStep": 1,
+      "xOffset": 0,
+      "yOffset": 0,
+      "bounds": [7, 7, 19, 1],
+      "stroke": "ink",
+      "strokeWidth": 3
+    },
+    {
+      "id": "sheet-frame",
+      "type": "polygon",
+      "points": [[0, 0], [21, 0], [21, 8], [0, 8]],
+      "fill": "paper",
+      "fillOpacity": 0,
+      "stroke": "ink",
+      "strokeWidth": 5
+    }
+  ],
+  "assertions": [
+    {
+      "id": "sheet-dimensions",
+      "type": "gridDimensions",
+      "grid": "sheet-grid",
+      "columns": 21,
+      "rows": 8
+    },
+    {
+      "id": "shape-a-dimensions",
+      "type": "gridDimensions",
+      "grid": "shape-a-grid",
+      "columns": 3,
+      "rows": 6
+    },
+    {
+      "id": "shape-b-dimensions",
+      "type": "gridDimensions",
+      "grid": "shape-b-grid",
+      "columns": 12,
+      "rows": 6
+    },
+    {
+      "id": "shape-a-offset",
+      "type": "displacement",
+      "from": "sheet-origin",
+      "to": "shape-a-anchor",
+      "dx": 2,
+      "dy": 1
+    },
+    {
+      "id": "shape-b-gap",
+      "type": "displacement",
+      "from": "shape-a-anchor",
+      "to": "shape-b-anchor",
+      "dx": 5,
+      "dy": 0
+    },
+    {
+      "id": "shape-a-corner-inside",
+      "type": "inside",
+      "point": "shape-a-anchor",
+      "container": "sheet-frame",
+      "margin": 0.5
+    },
+    {
+      "id": "shape-b-corner-inside",
+      "type": "inside",
+      "point": "shape-b-anchor",
+      "container": "sheet-frame",
+      "margin": 0.5
+    }
+  ]
+}
