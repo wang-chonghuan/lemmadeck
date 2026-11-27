@@ -245,9 +245,12 @@ COMMON_DISCIPLINE = """\
 - 只写本 brief 指定的文件。不要动别的课、不要动 `.intentfold/charter/`、
   不要改 lockfile、不要 git commit、不要切分支。
 - 本 brief 是自包含的。需要更深的规则时才去读它点明的那个文件，不要整篇读 SKILL.md。
-- 做完**先自己跑一遍本 brief 给的校验命令**，绿了再回报。校验器一次会报出全部不通过项，
-  照着一次改完，不要改一条跑一次。
-- 回报就两行：做完了没有、校验命令的最后结论。不要把文件内容贴回来。
+- **写完就回报。除了本 brief 明确让你跑的那几条生成命令，什么都不要跑**——
+  不要跑校验器、不要自检、不要「改到绿为止」。校验是**驱动**的事：它会把校验器报出的
+  全部不通过项写进一份新 brief，交给一个全新子代理去改。
+  你在自己这个上下文里循环，等于把同一张图和同一份 brief 在几十轮里原样重读；
+  实测（3m math3-c2-ex1）这一项占掉全部开销的 **92%**，而驱动照样会再校验一遍。
+- 回报就两行：写了哪个文件、有没有你判断不了而留着的地方。不要把文件内容贴回来。
 """
 
 
@@ -271,7 +274,8 @@ def _write_brief(
     if failures:
         head += (
             "## ⚠ 上一次没通过，先修这些\n\n"
-            "下面是校验器这一次报出的**全部**不通过项。一次改完再自检。\n\n"
+            "下面是校验器这一次报出的**全部**不通过项，已经是属于这个单元的那些。\n"
+            "一次全部改完就回报，**不要自己再跑一遍校验**——驱动会跑。\n\n"
             + "\n".join(f"- {item}" for item in failures)
             + "\n\n---\n\n"
         )
@@ -600,32 +604,21 @@ def _page_brief_body(args, plan: dict, page: int) -> str:
 照它的 frontmatter 格式，删掉模板里那段注释）。
 
 {PAGE_BLOCK_RULES}
-## 自检（写完必须自己跑，绿了再回报）
+## 写完就回报，不要跑校验
 
-```bash
-.claude/skills/ld-s10y-lesson/.venv/bin/python \\
-  .claude/skills/ld-s10y-lesson/tools/p2c.py finalize --book {args.book} --page {page}
-```
+**不要跑 `p2c.py finalize`**，也不要跑任何别的校验。驱动在你回报之后自己跑它，
+红了会把全部不通过项写进一份新 brief 派给一个新的子代理。
 
-它会一次报出本页**全部**不通过项（行数、白名单字符、公式配平、小问标号、
-行尾拼接、errata 绑定）。照着一次改完再跑。
+它会查这些，所以第一遍就照这些写：行数、白名单字符、公式配平、小问标号（西里尔）、
+行尾拼接空格、errata 绑定。
 
-**行数对不上时**：先对照页面图和遮图后的行带核对——高分式的分子分母属于同一印刷行，
-扫描黑边和残留表格边线不是文字。**禁止加空行、重复文字或伪造 `↵` 凑数**，
-那是把错误内容发给学习者。
+**行数不用凑。** 照页面实际印出来的样子写，一行输出对一行印刷。
+**禁止加空行、重复文字或伪造 `↵` 去对上那个数字**——那是把错误内容发给学习者，
+而且驱动宁可收一条行数红，也不要一页假内容。高分式的分子分母属于同一印刷行，
+扫描黑边和残留表格边线不是文字。
 
-确实是工具数错了（例如纸边阴影被当成一行），**不要改页面内容去迎合它**。
-这种情况按这个格式回报，然后停下：
-
-```
-无法通过：行数对账
-工具说 N 行，我数出 M 行
-我核对的事实：<第几行带是什么、为什么它不是文字>
-page.md 我按页面实际印出来的样子写了，没有改动去迎合
-```
-
-同样，页面图看不清、或者你判断不了某一块是什么，也照这个格式停下来回报，
-不要猜一个填进去。
+页面图看不清、或者你判断不了某一块是什么，**不要猜一个填进去**。把那一块按
+你看到的样子写下来，并在回报的第二行点明「第几块我不确定、为什么」，然后结束。
 """
 
 
@@ -1058,25 +1051,15 @@ def _edition_brief_body(args, plan: dict, paths: dict) -> str:
   照它输出的相邻段落 `{{before, after}}` 对象填 `section_breaks`，
   **禁止按块或换行手算整数**
 
-## 自检（写完必须自己跑，绿了再回报）
+## 写完就回报，不要跑校验
 
-```bash
-.claude/skills/ld-s10y-lesson/.venv/bin/python \\
-  .claude/skills/ld-s10y-lesson/tools/p2c.py adapt-finalize \\
-  --book {args.book} --edition {args.edition} --lesson {plan['card']}
-```
+**不要跑 `adapt-finalize`。** 驱动在你回报之后自己跑它（137 条判据：绑定、哈希、
+原式、块数、题量、禁词、西里尔残留、分题排版…），并且**按归属分流**：提到某张图的
+那些红回插图单元，其余的写进一份新 brief 派给一个新的子代理。
+所以你既不用判断哪条红算谁的，也不用等插图写完——缺 FigureSpec / 缺 SVG 那几条
+从来不是你的事。
 
-它一次报出全部不通过项（137 条判据：绑定、哈希、原式、块数、题量、禁词、
-西里尔残留、分题排版…）。照着一次改完再跑。
-**它校验的是 `.tmp` 里的模板，不是持久文件**——改错地方会让你白绕一圈。
-
-图还没写时它会报缺 FigureSpec / 缺 SVG / 缺 render 报告——**那是插图单元的事，
-不用你管**。除此之外的任何一条都算你的，必须全绿。
-
-判断方法：把它报出来的每一条看一遍，凡是不含 `figures/` 路径、也不是
-「缺 svg / 缺 render / 缺 review 证据路径 / 现代图清单…」这几类的，都是你要修的。
-**不要在还有属于你的红的时候回报完成**——那会白烧掉这个单元一次重试额度，
-而额度是有限的。
+它校验的是 `.tmp` 里那两个模板，不是持久文件。改对地方就行。
 
 完整字段表在 `.claude/skills/ld-s10y-lesson/references/edition-text-contract.md`。
 """
@@ -1210,19 +1193,59 @@ FIGURE_SPEC_RULES = r"""
 """
 
 
+def _figure_review_brief_body(args, plan: dict, paths: dict, figure: dict) -> str:
+    """验收段：spec 已经渲绿了，只剩「这张图像不像原书那张」这一眼。
+
+    这一眼没有机械判据，必须模型自己看；但它**只是一眼**，不是一个循环——
+    不保真就回报不保真，由驱动把它变成一次改 spec 的单元。
+    """
+    figure_id = figure.get("id")
+    source_dir = ARTIFACTS / args.book / "figures"
+    spec_path = paths["edition"] / figure.get("spec", "")
+    svg_path = paths["edition"] / (figure.get("svg") or "")
+    render_path = paths["edition"] / (figure.get("render") or "")
+    review_path = paths["edition"] / (figure.get("review") or "")
+    candidates = " 或 ".join(
+        f"`{_rel(source_dir / f'{figure_id}{suffix}')}`" for suffix in (".png", ".svg")
+    )
+    return f"""\
+插图 **{figure_id}** 已经渲染通过全部机械判据。剩下一件事：**它像不像原书那张图。**
+
+## 对照这两个
+
+- 原书图：{candidates}（打开看）
+- 渲出来的：`{_rel(svg_path)}`（SVG 源码，直接读）
+
+逐项比：物件数、数值、相对位置、标签归属。
+
+## 然后记一次，就结束
+
+保真：
+
+```bash
+.claude/skills/ld-s10y-lesson/.venv/bin/python \\
+  .agents/skills/ld-s10y-image/scripts/record_review.py \\
+  --spec {_rel(spec_path)} --render {_rel(render_path)} \\
+  --output {_rel(review_path)} --status pass --notes "<你逐项对照了什么>"
+```
+
+不保真：把 `--status` 写成 `fail`，`--notes` 里写**具体哪一项对不上**
+（哪个物件、哪个数、哪个标签），然后结束。驱动会据此派一个新单元去改 spec。
+**不要自己改 spec、不要重渲**——那是下一个单元的事。
+**更不要用 `--status pass` 盖过一张不保真的图。**
+"""
+
+
 def _figure_brief_body(args, plan: dict, paths: dict, figure: dict) -> str:
     figure_id = figure.get("id")
     spec_path = paths["edition"] / figure.get("spec", "")
     source_dir = ARTIFACTS / args.book / "figures"
-    svg_path = paths["edition"] / (figure.get("svg") or "")
-    render_path = paths["edition"] / (figure.get("render") or "")
-    review_path = paths["edition"] / (figure.get("review") or "")
     exercises = paths["templates"] / "exercises.template.json"
     candidates = " 或 ".join(
         f"`{_rel(source_dir / f'{figure_id}{suffix}')}`" for suffix in (".png", ".svg")
     )
     return f"""\
-为 `{plan['card']}` 的插图 **{figure_id}** 写 FigureSpec，渲出来，并做目视验收。
+为 `{plan['card']}` 的插图 **{figure_id}** 写一份 FigureSpec。**只写这一个文件。**
 
 ## 要读的
 
@@ -1238,35 +1261,17 @@ shasum -a 256 {_rel(source_dir)}/{figure_id}.png | cut -d" " -f1
 
 ## 要写的
 
-1. `{_rel(spec_path)}` —— FigureSpec，格式见下
-2. 然后跑渲染，它会写出 `{_rel(svg_path)}` 和 `{_rel(render_path)}`
-3. 最后记目视验收证据 `{_rel(review_path)}`
+**只写一个文件**：`{_rel(spec_path)}` —— FigureSpec，格式见下。
 
 {FIGURE_SPEC_RULES}
-## 自检与验收（三步都要自己跑完，绿了再回报）
+## 写完就回报，不要渲染
 
-```bash
-P=.claude/skills/ld-s10y-lesson/.venv/bin/python
-I=.agents/skills/ld-s10y-image/scripts
+**不要跑 `render_spec.mjs`，也不要跑 `validate_spec.py`。** 驱动在你回报之后
+自己跑完 draft 校验 → 渲染 → rendered 校验，一次收齐全部不通过项，红了派一个
+新的子代理来改。渲染失败时它会把渲染器试过的边距与方位一并写进那份 brief，
+所以**不要自己猜坐标**，也不要为了「先看看能不能渲出来」而跑一遍。
 
-$P $I/validate_spec.py {_rel(spec_path)} --stage draft --json
-node $I/render_spec.mjs --spec {_rel(spec_path)} \\
-  --svg {_rel(svg_path)} --report {_rel(render_path)}
-$P $I/validate_spec.py {_rel(spec_path)} --stage rendered --json
-```
-
-`validate_spec` 一次报出全部判据；渲染失败时报告里有 `layout.attempts`，
-写着渲染器试过哪些边距与方位——照它说的改，不要自己猜坐标。
-
-三步都绿之后，**打开渲出来的 SVG 和原书 PNG 逐项对照**（物件数、数值、
-相对位置、标签归属），确认保真后记证据：
-
-```bash
-$P $I/record_review.py --spec {_rel(spec_path)} --render {_rel(render_path)} \\
-  --output {_rel(review_path)} --status pass --notes "<你对照了什么>"
-```
-
-对不上就改 spec 重来；**不要用 `--status pass` 盖过一张不保真的图**。
+目视验收也不是这个单元的事：渲染绿了之后驱动会单独派一段，只做对照。
 
 ## 零付费图像调用
 
@@ -1322,13 +1327,13 @@ def phase_figures(args, plan: dict, report: Report) -> bool:
     report.phase = "figures"
     manifest_path = paths["templates"] / "figures.template.json"
     figures = json.loads(manifest_path.read_text(encoding="utf-8")).get("figures", [])
-    todo: list[tuple[dict, list[str]]] = []
+    todo: list[tuple[dict, list[str], str]] = []
     for figure in figures:
         figure_id = figure.get("id")
         spec_path = paths["edition"] / figure.get("spec", "")
         review_path = paths["edition"] / (figure.get("review") or "")
         if not spec_path.is_file():
-            todo.append((figure, []))
+            todo.append((figure, [], "spec"))
             continue
         spec = _json_or_none(spec_path.read_text(encoding="utf-8")) or {}
         if spec.get("mode") == "generated":
@@ -1339,25 +1344,26 @@ def phase_figures(args, plan: dict, report: Report) -> bool:
             continue
         # 每张图都跑完，一张失败不跳过其余（工单 Scope：一次报出全部）
         failures = _figure_tool_errors(args, paths, figure)
-        if not failures:
-            review = (
-                _json_or_none(review_path.read_text(encoding="utf-8"))
-                if review_path.is_file() else None
-            )
-            if review is None:
-                failures.append(
-                    f"{figure_id}: 缺目视验收证据 {_rel(review_path)}"
-                    "（对照原书 PNG 后用 record_review.py 记下来）"
-                )
-            elif review.get("status") != "pass":
-                # record_review.py 的 --status 允许 fail 并照写文件，只看文件在不在
-                # 会放行一张自述不保真的图（STEMROBIN-192 审查 S14）。
-                failures.append(
-                    f"{figure_id}: 目视验收记的是 status={review.get('status')!r}，"
-                    "不是 pass——改 spec 重渲到真的保真，不要用 pass 盖过去"
-                )
         if failures:
-            todo.append((figure, failures))
+            todo.append((figure, failures, "spec"))
+            continue
+        review = (
+            _json_or_none(review_path.read_text(encoding="utf-8"))
+            if review_path.is_file() else None
+        )
+        if review is None:
+            # 机械判据全绿，只剩「像不像原书」那一眼：单独一段，不与写 spec 同一个
+            # 子代理，否则写 spec 的那个上下文要一直留到验收完。
+            todo.append((figure, [], "review"))
+        elif review.get("status") != "pass":
+            # record_review.py 的 --status 允许 fail 并照写文件，只看文件在不在
+            # 会放行一张自述不保真的图（STEMROBIN-192 审查 S14）。
+            # 不保真是 spec 的问题，所以带着验收记下的具体项回到写 spec 那一段。
+            todo.append((figure, [
+                f"{figure_id}: 上一次目视验收记成 status={review.get('status')!r}，"
+                f"对不上的是：{review.get('notes') or '（验收没写具体项）'}。"
+                "改 spec 重渲到真的保真，不要用 --status pass 盖过去",
+            ], "spec"))
 
     if report.stops:
         report.step("P3 插图", False, f"{len(figures)} 张")
@@ -1365,12 +1371,19 @@ def phase_figures(args, plan: dict, report: Report) -> bool:
     if todo:
         report.gate = GATE_FIGURES
         report.step("P3 插图", False, f"{len(todo)}/{len(figures)} 张没过")
-        for figure, failures in todo:
-            unit_id = f"figure-{figure.get('id')}"
+        for figure, failures, stage in todo:
+            figure_id = figure.get("id")
+            if stage == "review":
+                unit_id = f"figure-{figure_id}-review"
+                title = f"验收 {plan['card']} 的插图 {figure_id}"
+                body = _figure_review_brief_body(args, plan, paths, figure)
+            else:
+                unit_id = f"figure-{figure_id}"
+                title = f"写 {plan['card']} 插图 {figure_id} 的 FigureSpec"
+                body = _figure_brief_body(args, plan, paths, figure)
             if not _add_unit(
                 report, args.book, plan["card"], unit_id, "figure",
-                f"做 {plan['card']} 的插图 {figure.get('id')}",
-                _figure_brief_body(args, plan, paths, figure), failures,
+                title, body, failures,
             ):
                 report.failures += failures or [f"{unit_id}: 缺 FigureSpec"]
         return False

@@ -495,6 +495,192 @@ class AssembleContentRoutingTest(unittest.TestCase):
         self.assertEqual(report.failures, ["装订: 巩固练习: 内部题目标识重复: ['16']"])
 
 
+class StatelessUnitTest(unittest.TestCase):
+    """每份 brief 都必须禁止单元自己跑校验器。
+
+    实测（3m/math3-c2-ex1）：9 个子代理跑了 682 轮、占掉全部开销的 92%，因为每份
+    brief 都写着「跑自检改到绿为止」。驱动本来就会把全部不通过项收齐、回灌成一份新
+    brief 派给全新子代理，所以单元内部那个循环是纯重复——它把同一张图和同一份 brief
+    在几十轮里原样重读。单元无状态（读一次 → 写一次 → 回报）才是这条路径的全部杠杆。
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self._work = p2l.WORK
+        p2l.WORK = self.root / "work"
+        self.paths = {
+            "templates": self.root / "tpl",
+            "edition": self.root / "ed",
+            "lesson": self.root / "lesson",
+        }
+        self.figure = {
+            "id": "fig-1", "spec": "figures/fig-1.json", "svg": "figures/fig-1.svg",
+            "render": "figures/fig-1.render.json",
+            "review": "figures/fig-1.review.json",
+        }
+        self.plan = {"card": "math3-c2-ex1", "title": "巩固练习", "printed_offset": -4,
+                     "pdf_pages": [69]}
+
+    def tearDown(self) -> None:
+        p2l.WORK = self._work
+        self.tmp.cleanup()
+
+    def test_the_shared_discipline_forbids_self_checking(self) -> None:
+        report = p2l.Report(book="3m", edition="modern-us-neutral")
+        p2l._add_unit(report, "3m", "c", "page-1", "page", "t", "body")
+        text = (p2l.WORK / "3m/c/units/page-1.md").read_text()
+        self.assertIn("写完就回报", text)
+        self.assertIn("不要跑校验器", text)
+        self.assertIn("不要「改到绿为止」", text)
+        # 旧契约的原话，不许再出现在任何 brief 里
+        self.assertNotIn("绿了再回报", text)
+
+    def test_the_page_brief_hands_validation_to_the_driver(self) -> None:
+        body = p2l._page_brief_body(args(lesson="math3-c2-ex1"), self.plan, 69)
+        self.assertIn("不要跑 `p2c.py finalize`", body)
+        self.assertNotIn("绿了再回报", body)
+        # 行数仍然不许凑——这条是内容正确性，不是成本
+        self.assertIn("禁止加空行", body)
+
+    def test_the_edition_brief_hands_validation_and_triage_to_the_driver(self) -> None:
+        for name in ("lesson.template.json", "exercises.template.json"):
+            path = self.paths["templates"] / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('{"exercises": []}', encoding="utf-8")
+        body = p2l._edition_brief_body(
+            args(lesson="math3-c2-ex1"), self.plan, self.paths,
+        )
+        self.assertIn("不要跑 `adapt-finalize`", body)
+        self.assertNotIn("绿了再回报", body)
+        # 分流是驱动的事：单元不再被要求判断哪条红算谁的
+        self.assertNotIn("判断方法", body)
+
+    def test_the_figure_spec_brief_writes_one_file_and_stops(self) -> None:
+        body = p2l._figure_brief_body(
+            args(lesson="math3-c2-ex1"), self.plan, self.paths, self.figure,
+        )
+        self.assertIn("不要跑 `render_spec.mjs`", body)
+        self.assertIn("只写这一个文件", body)
+        # 验收是另一段的事，这一段不许碰
+        self.assertNotIn("record_review.py", body)
+
+    def test_the_figure_review_brief_is_one_look_then_a_record(self) -> None:
+        body = p2l._figure_review_brief_body(
+            args(lesson="math3-c2-ex1"), self.plan, self.paths, self.figure,
+        )
+        self.assertIn("record_review.py", body)
+        self.assertIn("像不像原书", body)
+        # 不保真时也不许在这一段里改 spec 重渲——那会把循环搬回单元内部
+        self.assertIn("不要自己改 spec", body)
+
+
+class FigureStageTest(unittest.TestCase):
+    """插图分两段派：写 spec（不渲染）／看渲染结果验收一次。
+
+    合在一段里意味着写 spec 那个上下文（含原书图）要一直留到验收完，而中间还夹着
+    渲染失败的来回——那正是单元轮数的来源。机械判据全绿之后剩下的「像不像原书」
+    没有机械判据，必须模型看一眼，但它只是一眼。
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self._work = p2l.WORK
+        self._paths = p2l._edition_paths
+        self._errors = p2l._figure_tool_errors
+        p2l.WORK = self.root / "work"
+        self.paths = {
+            "templates": self.root / "tpl",
+            "edition": self.root / "ed",
+            "lesson": self.root / "lesson",
+        }
+        p2l._edition_paths = lambda a, plan: self.paths
+        self.tool_errors: list[str] = []
+        p2l._figure_tool_errors = lambda a, paths, figure: list(self.tool_errors)
+        self.paths["templates"].mkdir(parents=True)
+        (self.paths["templates"] / "figures.template.json").write_text(json.dumps({
+            "figures": [{
+                "id": "fig-1", "spec": "figures/fig-1.json",
+                "svg": "figures/fig-1.svg", "render": "figures/fig-1.render.json",
+                "review": "figures/fig-1.review.json",
+            }],
+        }), encoding="utf-8")
+        self.spec = self.paths["edition"] / "figures" / "fig-1.json"
+        self.review = self.paths["edition"] / "figures" / "fig-1.review.json"
+
+    def tearDown(self) -> None:
+        p2l.WORK = self._work
+        p2l._edition_paths = self._paths
+        p2l._figure_tool_errors = self._errors
+        self.tmp.cleanup()
+
+    def write_spec(self) -> None:
+        self.spec.parent.mkdir(parents=True, exist_ok=True)
+        self.spec.write_text('{"mode": "deterministic"}', encoding="utf-8")
+
+    def run_phase(self) -> p2l.Report:
+        report = p2l.Report(book="3m", edition="modern-us-neutral")
+        self.ok = p2l.phase_figures(
+            args(lesson="math3-c2-ex1"),
+            {"card": "math3-c2-ex1", "title": "巩固练习", "printed_offset": -4},
+            report,
+        )
+        return report
+
+    def test_a_missing_spec_dispatches_the_spec_stage(self) -> None:
+        report = self.run_phase()
+        self.assertFalse(self.ok)
+        self.assertEqual(report.gate, p2l.GATE_FIGURES)
+        self.assertEqual([unit["id"] for unit in report.units], ["figure-fig-1"])
+        text = Path(report.units[0]["brief"])
+        self.assertIn("不要跑 `render_spec.mjs`", (p2l.REPO / text).read_text())
+
+    def test_tool_failures_go_back_to_the_spec_stage(self) -> None:
+        self.write_spec()
+        self.tool_errors = ["fig-1 render: 标签放不下"]
+        report = self.run_phase()
+        self.assertEqual([unit["id"] for unit in report.units], ["figure-fig-1"])
+        brief = (p2l.REPO / report.units[0]["brief"]).read_text()
+        self.assertIn("fig-1 render: 标签放不下", brief)
+
+    def test_a_green_render_without_review_dispatches_only_the_look(self) -> None:
+        self.write_spec()
+        report = self.run_phase()
+        self.assertFalse(self.ok)
+        self.assertEqual([unit["id"] for unit in report.units], ["figure-fig-1-review"])
+        brief = (p2l.REPO / report.units[0]["brief"]).read_text()
+        self.assertIn("record_review.py", brief)
+        # 验收段不带 FigureSpec 规则，否则这一段又变回了「写 spec」那个大上下文
+        self.assertNotIn("零付费图像调用", brief)
+
+    def test_a_failed_review_goes_back_to_the_spec_stage_with_its_notes(self) -> None:
+        self.write_spec()
+        self.review.write_text(json.dumps({
+            "status": "fail", "notes": "右边少了一个方格条",
+        }), encoding="utf-8")
+        report = self.run_phase()
+        self.assertEqual([unit["id"] for unit in report.units], ["figure-fig-1"])
+        brief = (p2l.REPO / report.units[0]["brief"]).read_text()
+        self.assertIn("右边少了一个方格条", brief)
+        self.assertIn("不要用 --status pass 盖过去", brief)
+
+    def test_the_two_stages_count_their_attempts_separately(self) -> None:
+        self.write_spec()
+        self.run_phase()
+        self.assertEqual(p2l._attempt_count("3m", "math3-c2-ex1", "figure-fig-1"), 0)
+        self.assertEqual(
+            p2l._attempt_count("3m", "math3-c2-ex1", "figure-fig-1-review"), 1,
+        )
+
+    def test_a_passing_review_closes_the_phase(self) -> None:
+        self.write_spec()
+        self.review.write_text(json.dumps({"status": "pass"}), encoding="utf-8")
+        report = self.run_phase()
+        self.assertTrue(self.ok)
+        self.assertEqual(report.units, [])
+
+
 class PreviousPageTailTest(unittest.TestCase):
     def test_absent_previous_page_yields_nothing(self) -> None:
         self.assertEqual(p2l._previous_page_tail("3m", 1), "")
