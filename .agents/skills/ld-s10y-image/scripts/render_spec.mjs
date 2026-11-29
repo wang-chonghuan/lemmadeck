@@ -233,6 +233,23 @@ async function render(spec, output) {
         return pointValue(value)
       }
       const color = (value, fallback) => palette[value] || fallback
+      const CURVE_FUNCTIONS = [
+        'sqrt', 'asin', 'acos', 'atan', 'sin', 'cos', 'tan',
+        'exp', 'log', 'abs', 'pi',
+      ]
+      // 和 validate_spec.py 的 expression_is_safe 同一套白名单：先抠掉函数名，
+      // 剩下只许是数字、x 和四则运算符号，然后才编译。
+      const curveFunction = (expression) => {
+        let probe = expression
+        for (const name of CURVE_FUNCTIONS) probe = probe.split(name).join('')
+        if (!/^[0-9xX+\-*/^().,\s]*$/.test(probe)) {
+          throw new Error(`functionGraph expression rejected: ${expression}`)
+        }
+        const body = '"use strict"; const {sqrt,asin,acos,atan,sin,cos,tan,'
+          + 'exp,log,abs,PI:pi}=Math; return ('
+          + expression.replace(/\^/g, '**') + ');'
+        return new Function('x', body)
+      }
       const lineStyle = (object, fallback = palette.ink) => ({
         fixed: true,
         highlight: false,
@@ -504,6 +521,17 @@ async function render(spec, output) {
               object.at[1],
             ])
           }
+        } else if (object.type === 'functionGraph') {
+          const curve = board.create('functiongraph', [
+            curveFunction(object.expression),
+            object.domain[0],
+            object.domain[1],
+          ], {
+            id: `ld-${object.id}`,
+            ...lineStyle(object, palette.accent),
+            numberPointsHigh: object.samples || 400,
+          })
+          elements.set(object.id, curve)
         } else if (object.type === 'svgPath') {
           rawPaths.push(object)
         }
