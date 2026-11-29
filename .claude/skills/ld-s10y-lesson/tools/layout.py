@@ -22,6 +22,11 @@ ROW_INK_MIN_RATIO = 0.008    # 行墨迹占版心宽比例低于此值视为空�
 COLUMN_STREAK_RATIO = 0.5    # 一列墨迹占全页高比例高于此值视为书脊/扫描竖条，不是字
 MIN_BAND_HEIGHT = 3          # 保留拆成上下笔画的短标号（如表格前单独一行的 а)）
 MIN_BAND_WIDTH = 14          # Retain a single printed quotient digit.
+# 一条行带的墨迹全部落在页面左/右外缘以内时，它是扫描到的纸边或装订黑楔，不是印刷行。
+# 判据取「够不到版心」而不是「贴着页边」：正文行必然伸进版心（实测 3m 印刷页 73–79
+# 最短的真行也到 x=644），而黑楔止于 x≤107，两者之间差 6 倍，取页宽 10% 作界。
+# 不能改成按绝对位置裁边：黑楔宽到 107px，而版心左缘的题号就起于 x≈122。
+MARGIN_BAND_RATIO = 0.10
 # 只用来把同一行里断开的笔画（分式、上下标、页码的点）接回去。不能取大：取 0.6
 # 会把行距紧的相邻几行并成一行，数出来的行数就少了。
 GLYPH_GAP_FACTOR = 0.4       # Keep captions separate from the following printed row.
@@ -99,6 +104,8 @@ def grid_overlay(png: Path, out: Path, step: int = GRID) -> Path:
 
 def _row_fragments(ink: np.ndarray, content_w: int) -> list[tuple[int, int]]:
     counts = ink.sum(axis=1)
+    body_lo = MARGIN_BAND_RATIO * ink.shape[1]
+    body_hi = (1.0 - MARGIN_BAND_RATIO) * ink.shape[1]
     raw = []
     for a, b in _runs(counts > 8):
         if b - a + 1 < MIN_BAND_HEIGHT:
@@ -108,7 +115,13 @@ def _row_fragments(ink: np.ndarray, content_w: int) -> list[tuple[int, int]]:
             not xs.size or xs[-1] - xs[0] + 1 > 0.08 * content_w
         ):
             continue
-        if xs.size and xs[-1] - xs[0] + 1 >= MIN_BAND_WIDTH:
+        if not xs.size:
+            continue
+        # 够不到版心的行带是纸边/黑楔，不是印刷行。留着它，行数对账会凭空多出一行，
+        # 而页面上并没有那一行可写——单元只能靠伪造内容去凑，所以必须在这里挡掉。
+        if xs[-1] < body_lo or xs[0] > body_hi:
+            continue
+        if xs[-1] - xs[0] + 1 >= MIN_BAND_WIDTH:
             raw.append((a, b))
     return raw
 
@@ -355,6 +368,8 @@ def line_bands(ink: np.ndarray, content_w: int) -> list[tuple[int, int]]:
 
     # 扫描页常有页顶黑边、章标题横线和孤立墨点。它们能通过最小宽高阈值，却不是
     # 印刷文字行；只过滤明显偏薄且过宽/过窄的孤立带，页底的页码装饰则保留。
+    # 页底判据比页顶严：页码行下面总有留白，而一条一直压到图像最后一行的墨迹
+    # 是扫描裁切处的纸边阴影，不是铅字（页顶黑边允许落在上 2% 内）。
     out = []
     page_h = ink.shape[0]
     for a, b in merged:
@@ -362,7 +377,7 @@ def line_bands(ink: np.ndarray, content_w: int) -> list[tuple[int, int]]:
         band_h = b - a + 1
         band_w = int(xs[-1] - xs[0] + 1)
         thin = band_h < 0.4 * typical_h
-        edge_border = a < 0.02 * page_h and (
+        edge_border = (a < 0.02 * page_h or b >= page_h - 1) and (
             thin or band_w > 0.7 * content_w
         )
         short_text = False
@@ -422,6 +437,158 @@ def snap(ink: np.ndarray, box: list[int]) -> tuple[list[int], dict]:
         return [x0, y0, x1 - x0 + 1, y1 - y0 + 1], {"components": 0}
     return [int(nx0), int(ny0), int(nx1 - nx0 + 1), int(ny1 - ny0 + 1)],  {
         "components": int(took), "from": box}
+
+
+# 候选区域（STEMROBIN-192）。以前模型要自己画粗框，框歪了对不上行数、再画一次——
+# 裁图框来回试四次是实测数据。机器本来就有连通域、行带和页边过滤，缺的只是「把非字形
+# 连通域聚成簇、编号、画出来」这一步。模型因此只认领 r3，不再报坐标。
+REGION_DILATE_FACTOR = 1.2   # 以字形高为单位的垂直膨胀半径：接住断开的笔画与标注
+# 横向膨胀取垂直的 3 倍：一张表的各列落在同一批印刷行上、横向间距比行距大得多，
+# 等向膨胀会把一张表拆成三个候选（实测 3m p0043 的宽表被拆成 r2/r3/r4）。
+REGION_DILATE_ASPECT = 3.0
+REGION_MIN_GLYPHS = 6.0      # 面积下限（字形高²）：比这还小的簇就是正文，不是图
+REGION_MIN_HEIGHT = 1.6      # 高度下限（字形高）：一行高的东西不是插图
+
+
+def _glyph_height(ink: np.ndarray, content_w: int) -> float:
+    """字形高的稳健估计，判据与 line_bands 一致。"""
+    raw = _row_fragments(ink, content_w)
+    if not raw:
+        return 0.0
+    line_h = float(np.median([b - a + 1 for a, b in raw]))
+    components, _ = ndimage.label(ink)
+    heights = [
+        rows.stop - rows.start
+        for bounds in ndimage.find_objects(components) if bounds is not None
+        for rows, columns in [bounds]
+        if 0.25 * line_h <= rows.stop - rows.start <= 1.3 * line_h
+        and 0.2 * line_h <= columns.stop - columns.start <= 1.3 * line_h
+    ]
+    return float(np.percentile(heights, 75)) if len(heights) >= 3 else line_h
+
+
+def candidate_regions(ink: np.ndarray, content_w: int) -> list[dict]:
+    """机器提出的裁图候选区域，按阅读顺序编号 r1..rN。
+
+    这不是「机械判断哪里是图」——那条路试过并放弃了（见模块注释）。这里只提出
+    *候选*：墨迹里明显不是单个字形的连通域（高的、长横线、面积大的），聚成簇、
+    吸附到真实墨迹上。模型照旧负责说「r3 是图 7」或者「r3 不是图」。
+    """
+    height_px, width_px = ink.shape
+    glyph_h = _glyph_height(ink, content_w)
+    if glyph_h <= 0:
+        return []
+    components, count = ndimage.label(ink)
+    if count == 0:
+        return []
+    bounds_list = ndimage.find_objects(components)
+
+    seeds = np.zeros_like(ink)
+    for component_id, bounds in enumerate(bounds_list, 1):
+        if bounds is None:
+            continue
+        rows, columns = bounds
+        h = rows.stop - rows.start
+        w = columns.stop - columns.start
+        # 贯通整页的连通域是扫描黑边或书脊，不是内容（判据与 snap 一致）
+        if h > 0.9 * height_px or w > 0.9 * width_px:
+            continue
+        tall = h > 2.0 * glyph_h
+        rule = w > 4.0 * glyph_h and h < 0.6 * glyph_h
+        bulky = w * h > 6.0 * glyph_h * glyph_h and h > 1.2 * glyph_h
+        if tall or rule or bulky:
+            seeds |= components == component_id
+
+    if not seeds.any():
+        return []
+    radius = max(2, int(round(REGION_DILATE_FACTOR * glyph_h)))
+    grown = ndimage.binary_dilation(
+        seeds,
+        structure=np.ones(
+            (radius, max(radius, int(round(radius * REGION_DILATE_ASPECT)))),
+            dtype=bool,
+        ),
+    )
+    clusters, cluster_count = ndimage.label(grown)
+    regions: list[list[int]] = []
+    for cluster_id in range(1, cluster_count + 1):
+        rows, columns = ndimage.find_objects(clusters)[cluster_id - 1]
+        box = [
+            int(columns.start), int(rows.start),
+            int(columns.stop - columns.start), int(rows.stop - rows.start),
+        ]
+        # snap 把整体落在簇里的连通域（图内标注、坐标轴刻度）一并吸进来
+        snapped, info = snap(ink, box)
+        if info.get("components", 0) == 0:
+            continue
+        if (
+            snapped[2] * snapped[3] < REGION_MIN_GLYPHS * glyph_h * glyph_h
+            or snapped[3] < REGION_MIN_HEIGHT * glyph_h
+        ):
+            continue
+        # 贴着纸边的窄条是扫描黑边与邻页透字，不是内容；真图不会又贴边又细长
+        touches_border = (
+            snapped[0] <= 1 or snapped[1] <= 1
+            or snapped[0] + snapped[2] >= width_px - 1
+            or snapped[1] + snapped[3] >= height_px - 1
+        )
+        if touches_border and min(snapped[2], snapped[3]) < 4.0 * glyph_h:
+            continue
+        regions.append(snapped)
+
+    # 膨胀后仍可能有两簇吸附到重叠的框：合并，否则同一块墨迹会被裁两次
+    merged: list[list[int]] = []
+    for box in sorted(regions, key=lambda b: (-b[2] * b[3])):
+        for index, kept in enumerate(merged):
+            if (
+                box[0] < kept[0] + kept[2] and kept[0] < box[0] + box[2]
+                and box[1] < kept[1] + kept[3] and kept[1] < box[1] + box[3]
+            ):
+                x0 = min(box[0], kept[0]); y0 = min(box[1], kept[1])
+                x1 = max(box[0] + box[2], kept[0] + kept[2])
+                y1 = max(box[1] + box[3], kept[1] + kept[3])
+                merged[index] = [x0, y0, x1 - x0, y1 - y0]
+                break
+        else:
+            merged.append(box)
+
+    bands = line_bands(ink, content_w)
+    result = []
+    for index, box in enumerate(sorted(merged, key=lambda b: (b[1], b[0])), 1):
+        x, y, w, h = box
+        region_ink = ink[y:y + h, x:x + w]
+        labels_in, taken = ndimage.label(region_ink)
+        result.append({
+            "id": f"r{index}",
+            "box": box,
+            "components": int(taken),
+            "ink_px": int(region_ink.sum()),
+            "printed_rows": sum(
+                1 for a, b in bands if a < y + h and y < b + 1
+            ),
+            "glyph_h": round(glyph_h, 1),
+        })
+    return result
+
+
+def region_overlay(
+    png: Path, out: Path, regions: list[dict], step: int = GRID,
+) -> Path:
+    """候选区域画在整页图上并标号，供模型认领。"""
+    img = Image.open(png).convert("RGB")
+    d = ImageDraw.Draw(img)
+    for x in range(0, img.width, step):
+        d.line([(x, 0), (x, img.height)], fill=(235, 235, 235), width=1)
+    for y in range(0, img.height, step):
+        d.line([(0, y), (img.width, y)], fill=(235, 235, 235), width=1)
+    for region in regions:
+        x, y, w, h = region["box"]
+        d.rectangle([x, y, x + w, y + h], outline=(0, 160, 0), width=4)
+        tag = region["id"]
+        d.rectangle([x, max(0, y - 30), x + 14 + 18 * len(tag), y], fill=(0, 160, 0))
+        d.text((x + 6, max(0, y - 26)), tag, fill=(255, 255, 255))
+    img.save(out)
+    return out
 
 
 def crop(png: Path, box: list[int], out: Path, pad: int = 12) -> None:
