@@ -105,3 +105,42 @@ python3 -m unittest discover -s .claude/skills/ld-s10y-lesson/tools -p 'test_met
 ```
 
 为真:全部退出 0。为假:任一非零,原文记录。
+
+---
+
+## 收单复核（2026-11-30）
+
+七条逐一重跑的结果：
+
+| AC | 结果 | 依据 |
+|---|---|---|
+| AC1 四个 token 数字非 null | PASS | `sessions[-1]` = input 1,269,567 / cached 45,579,953 / output 293,597 / total 47,143,117，219 轮，峰值 333,336 |
+| AC2 聚合与转写一致 | 当时验过，本次未复验 | 那次 session 的 jsonl 已不在手边 |
+| AC3 越界写入明确失败 | PASS | 300 字 `--note` 被拒：`lessons[1].note is 300 characters, limit is 200`，`checkpoint.json` 未落盘 |
+| AC4 存量字段在阈值内 | PASS | `checkpoint.py check` exit 0，最长字段 58 / 上限 200，599 B / 上限 256 KB |
+| AC5 废止规则检索不到 | PASS | 两条原文在 `production-resume.md` 命中 0；`end this session` 在第 59 行，是交付顺序的最后一步 |
+| AC6 删除项逐条可指去向 | 本次补齐后 PASS | `removed-prohibitions.json` 24 条，原有 17 条记了 `checker`；余 7 条 tag 均为「复述」，本次补上 `disposition: 不再需要` 与 `why`（规范正本仍在 SOP，删的是副本）。表放在这个 JSON 里，不是 AC6 写的 `handoff.md`——该文件从未建立 |
+| AC7 机械防线全绿 | PASS（修后） | 见下 |
+
+### AC7 当场是红的，原因不在 190
+
+`audit.py` 报 15 条 FAIL：`fig-31`/`fig-32`（195 的 n21 基准，commit `dc567812b`）与
+`fig-36`（196 的 n26，commit `342840400`）的 `render.json`/`review.json` 把 spec、svg、
+render 三类 `path` 写成 `.tmp/s10y-image/<id>/...`，让持久产物依赖一次性工作目录——
+正是 charter 红线 11 禁的事，而 `audit.py` 就是它的机械判据。两单当时都没发现。
+
+三张图的持久件本来就在同目录提交着，15 处 sha256 与 `.tmp` 件逐一相符，所以只改路径
+字符串、不改所指内容（`review.json` 声明的 `render.sha256` 在 render 改写后重算）。
+修在 commit `0d19d6018`。
+
+修后七项全绿：
+
+```
+audit.py          exit=0
+validate.py       exit=0   OK — 16 PDFs, 17 catalog volumes, 510 lessons, 2062 figure render records
+content-db.test   exit=0
+app test + build  exit=0
+test_checkpoint   exit=0
+test_meter        exit=0
+```
+
