@@ -182,6 +182,17 @@ dependency. A failing external premise is a stop and a report.
 **Surgical changes.** Touch what the ticket needs and nothing else. Do not improve adjacent code,
 reformat unrelated files, or fix things noticed in passing.
 
+**Acceptance criteria are the human's, not yours.** An AC entry restates something the human asked
+for. It never adds a deliverable, a file path, an output format, or a reconciliation step that you
+decided would be good to have. The same holds for the brief you hand a worker session. Two runs were
+spoiled by crossing this line: a brief saying `跑自检，改到绿为止` cost 682 turns and 92% of that
+run's spend, and a self-added "write the timing TSV to `<path>`" AC cost a round trip to re-verify a
+number that was never wrong — two different units, not a defect. So, before each AC line: did the
+human say this? If not, leave it out, and offer it in the report instead — "want a raw record of
+this?" — and let them decide. Never add a check round, never tighten an existing check, and never
+write `改到绿为止` or any equivalent into a brief. The human has stated this three times; treat a
+self-added AC entry as the same defect as an unrequested dependency.
+
 **Uncertainty surfaces.** Prefer stopping and asking over inventing a fallback or hidden compatibility
 layer.
 

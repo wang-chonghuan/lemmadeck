@@ -67,6 +67,21 @@ change invalidates the review evidence.
   labels; otherwise use `layout.avoidRegions` for occupied artwork areas.
   Optional `rotation` contains `angleDegrees` and `center`; the renderer
   applies an exact JSXGraph rotation around that user-coordinate center.
+- `functionGraph`: a curve given by its equation — `y = 8/x`, `y = x^2 - 2x`,
+  `y = sqrt(x)`. Required `expression` in `x` (numbers, `+ - * / ^ ( ) . ,` and
+  `sqrt abs sin cos tan asin acos atan exp log pi`) and `domain` as
+  `[xMin, xMax]`; optional `samples` (2-2000, default 400).
+  **Provenance:** a function curve's shape is fixed by the equation printed in
+  the lesson, so its `source.inventory` entry cites that equation from
+  `source.authoritativeText`. It is not, and must not claim to be, a
+  pixel-by-pixel reading of the scan. Everything else in the figure — axes,
+  grid, marked points, labels — still follows the normal source rules.
+  Use this instead of `svgPath` for any graph of a function: `svgPath` asks for
+  source-screen coordinates that a curve derived from an equation does not have.
+  Pair it with a `pointOnCurve` assertion (`point`, `curve`) for each marked
+  point: the validator evaluates the expression there and rejects the spec if
+  the curve does not actually pass through it, so the claim is checked, not
+  merely declared.
 - `svgPath`: deterministic fallback for a curve or filled region JSXGraph
   cannot express directly. It uses source-screen path coordinates and must not
   contain labels, ticks, points, or measurements. Like other objects,

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import ast
 import json
 import math
 import re
@@ -24,10 +25,54 @@ CENTRAL_SYMMETRY = re.compile(
 )
 GEOMETRY_TYPES = {
     "point", "segment", "line", "arrow", "circle", "polygon", "arc",
-    "grid", "axis", "measure", "svgPath",
+    "grid", "axis", "measure", "svgPath", "functionGraph",
 }
+# 曲线表达式最终要在渲染器里被编译执行，所以只认这一小撮记号。
+CURVE_FUNCTIONS = (
+    "sqrt", "asin", "acos", "atan", "sin", "cos", "tan",
+    "exp", "log", "abs", "pi",
+)
+CURVE_CHARS = re.compile(r"^[0-9xX+\-*/^().,\s]*$")
 SUPPORTED_TYPES = GEOMETRY_TYPES | {"text", "image"}
 COLOR_ROLES = {"ink", "muted", "accent", "accentSoft", "grid", "paper"}
+
+
+def expression_is_safe(expression: str) -> bool:
+    """曲线表达式的记号白名单。
+
+    函数图象的形状由课文里印着的那个方程决定，不是从扫描像素描出来的，
+    所以它走表达式而不是 `svgPath` 的屏幕坐标。代价是这个字符串要被编译执行，
+    因此先把函数名抠掉，再要求剩下的只有数字、x 和四则运算符号。
+    """
+    probe = expression
+    for name in CURVE_FUNCTIONS:
+        probe = probe.replace(name, "")
+    return bool(CURVE_CHARS.match(probe))
+
+
+def function_graph_errors(item: dict, label: str) -> list[str]:
+    errors: list[str] = []
+    expression = item.get("expression")
+    if not isinstance(expression, str) or not expression.strip():
+        errors.append(f"{label}.expression must be nonempty")
+    elif not expression_is_safe(expression):
+        errors.append(
+            f"{label}.expression may only use x, numbers, + - * / ^ ( ) . , "
+            f"and {', '.join(CURVE_FUNCTIONS)}: {expression!r}"
+        )
+    domain = item.get("domain")
+    if (not isinstance(domain, (list, tuple)) or len(domain) != 2
+            or not all(finite_number(value) for value in domain)):
+        errors.append(f"{label}.domain must be [xMin, xMax]")
+    elif domain[0] >= domain[1]:
+        errors.append(f"{label}.domain requires xMin < xMax")
+    samples = item.get("samples")
+    if samples is not None and not (
+        isinstance(samples, int) and not isinstance(samples, bool)
+        and 2 <= samples <= 2000
+    ):
+        errors.append(f"{label}.samples must be an integer in 2..2000")
+    return errors
 
 
 def load(path: Path) -> dict:
@@ -113,6 +158,7 @@ def assertion_point_ids(
         "pointOnCircle": ("point", "center"),
         "connects": ("from", "to"),
         "displacement": ("from", "to"),
+        "pointOnCurve": ("point",),
     }.get(kind, ())
     values = [assertion.get(field) for field in fields]
     if kind == "centralSymmetry":
@@ -580,6 +626,52 @@ def completeness_errors(
     return errors
 
 
+CURVE_NAMESPACE = {
+    "sqrt": math.sqrt, "asin": math.asin, "acos": math.acos,
+    "atan": math.atan, "sin": math.sin, "cos": math.cos, "tan": math.tan,
+    "exp": math.exp, "log": math.log, "abs": abs, "pi": math.pi,
+}
+CURVE_AST_NODES = (
+    ast.Expression, ast.BinOp, ast.UnaryOp, ast.Constant, ast.Name, ast.Call,
+    ast.Load, ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Pow, ast.Mod,
+    ast.USub, ast.UAdd,
+)
+
+
+def evaluate_curve(expression: str, x: float) -> float | None:
+    """在 x 处把曲线算出来。
+
+    `pointOnCurve` 要**真的算**，不是作者声明一下就算数——否则它和
+    「我说它过这个点」没有区别，等于在唯一用来保证诚实的地方放空。
+    解析走 ast 白名单，不碰 builtins。
+    """
+    if not expression_is_safe(expression):
+        return None
+    try:
+        tree = ast.parse(expression.replace("^", "**"), mode="eval")
+    except SyntaxError:
+        return None
+    for node in ast.walk(tree):
+        if not isinstance(node, CURVE_AST_NODES):
+            return None
+        if isinstance(node, ast.Name) and node.id != "x" \
+                and node.id not in CURVE_NAMESPACE:
+            return None
+        if isinstance(node, ast.Call) and not (
+            isinstance(node.func, ast.Name)
+            and node.func.id in CURVE_NAMESPACE
+        ):
+            return None
+    try:
+        return float(eval(  # noqa: S307 — 已按 ast 白名单限死
+            compile(tree, "<curve>", "eval"),
+            {"__builtins__": {}},
+            {**CURVE_NAMESPACE, "x": x},
+        ))
+    except (ValueError, ZeroDivisionError, OverflowError, TypeError):
+        return None
+
+
 def assertion_errors(
     assertions: list[dict],
     objects: list[dict],
@@ -830,6 +922,7 @@ def assertion_errors(
             "parallel": ("a", "b", "c", "d"),
             "perpendicular": ("a", "b", "c", "d"),
             "pointOnLine": ("point", "a", "b"),
+            "pointOnCurve": ("point",),
         }.get(kind)
         if not names:
             errors.append(f"{label}: unsupported assertion type {kind!r}")
@@ -839,6 +932,36 @@ def assertion_errors(
             for name in names
         }
         if any(value is None for value in resolved.values()):
+            continue
+
+        if kind == "pointOnCurve":
+            curve_id = item.get("curve")
+            curve = objects_by_id.get(curve_id)
+            if not isinstance(curve, dict) or curve.get("type") != "functionGraph":
+                errors.append(
+                    f"{label}.curve must reference a functionGraph object"
+                )
+                continue
+            px, py = resolved["point"]
+            domain = curve.get("domain")
+            if (isinstance(domain, (list, tuple)) and len(domain) == 2
+                    and all(finite_number(value) for value in domain)
+                    and not domain[0] - tolerance <= px <= domain[1] + tolerance):
+                errors.append(
+                    f"{label}: x={px:.8g} lies outside {curve_id!r} domain "
+                    f"[{domain[0]:.8g}, {domain[1]:.8g}]"
+                )
+                continue
+            actual = evaluate_curve(curve.get("expression", ""), px)
+            if actual is None:
+                errors.append(
+                    f"{label}: could not evaluate {curve_id!r} at x={px:.8g}"
+                )
+            elif abs(actual - py) > tolerance:
+                errors.append(
+                    f"{label}: {curve_id!r} gives y={actual:.8g} at x={px:.8g}, "
+                    f"not {py:.8g}"
+                )
             continue
 
         if kind == "distance":
@@ -1193,6 +1316,8 @@ def validate(spec_path: Path, stage: str) -> list[str]:
         elif kind == "svgPath":
             if not isinstance(item.get("d"), str) or not item["d"].strip():
                 errors.append(f"{label}.d must be nonempty")
+        elif kind == "functionGraph":
+            errors += function_graph_errors(item, label)
     for label, text in labels:
         if NON_ENGLISH.search(text):
             errors.append(f"{label}: visible text must be English: {text!r}")

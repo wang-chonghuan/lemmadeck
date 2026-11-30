@@ -336,6 +336,9 @@ SVG 用 `fill="currentColor"`，HTML 里可直接用 CSS 换色。
 p2c.py adapt-prepare --book 5m --edition modern-us-neutral \
   --lesson math5-c1-s2-n12 --lesson math5-c1-s2-n13
 # 编辑 .tmp/ld-s10y-lesson/adapt/5m/modern-us-neutral/lessons/<id>/*.template.json，
+#   —— 只改这里。直接改持久目录下的 lesson.json / exercises.json /
+#   figures.json 不会生效：adapt-finalize 读的是这些模板，并用它们覆盖持久文件，
+#   既不报错也不提示。
 # 验收后分别提升为持久目录中的 lesson.json、exercises.json、figures.json，
 # 并用 ld-s10y-image 生成图像产物和 *.spec.json
 p2c.py adapt-finalize --book 5m --edition modern-us-neutral \
