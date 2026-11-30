@@ -54,9 +54,16 @@
 | `id like 'alg7-%'` | 21 | **23** |
 
 - `alg7-c3-s2-n25`「25. 相对误差」—— concept「第三章 近似计算 · §8. 绝对误差和相对误差」，
-  stage 7 / lesson_order 1027，正文 14 块 / 8 题
+  stage 7 / lesson_order 1027，正文 14 段 / 8 题
 - `alg7-c3-s3-n26`「26. 近似数的写法」—— concept「第三章 近似计算 · §9. 近似计算的实际方法」，
-  stage 7 / lesson_order 1028，正文 22 块 / 10 题，`exercises` 内联 fig-36 的 SVG
+  stage 7 / lesson_order 1028，正文 22 段 / 10 题，`exercises` 内联 fig-36 的 SVG
+
+> **口径**：这里的 14 / 22 是**段**——`adapt-finalize` 与发布器确定性分段后的实际显示段落数，
+> 等于入库后 `sr_lessons.content.prose` 的长度。下面尺寸对比表里的 13 / 15 是**块**，
+> 一块 = 一个印刷段落，等于 `lessons/<id>/lesson.json` 与 edition 同名文件里 `prose` 的长度。
+> 差值来自现代层按空行把过长的块拆成短段：n25 13 块 + 1 处空行 = 14 段，
+> n26 15 块 + 7 处空行 = 22 段；入库后两个数组里每一项的 `kind` 都是 `p`，
+> **不含**标题、插图或题目引用。语料中位 11 和 n21 基准的 18 都是**块**，所以对比表用块。
 
 显示复核（离线 HTML，Playwright，1024 / 390）：横向溢出 0，fig-36 的 SVG 文本 17.78 px（下限 16），
 KaTeX 全部渲染。
