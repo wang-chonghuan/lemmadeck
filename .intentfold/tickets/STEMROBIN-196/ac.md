@@ -124,3 +124,12 @@ KaTeX 全部渲染。
 6. `build_context.py` 的先有鸡还是先有蛋问题（n21 已报），本次同样绕过。
 
 完整记录：共享笔记目录的 `196-measurement.md` 与 `196-timing-n25-n26.tsv`。
+
+### 追加：把「AC 只写人要的」写进 charter
+
+本单的 AC 里，「在共享笔记目录写 `196-timing-n25-n26.tsv` 和 `196-measurement.md`」
+是开单的 agent 自己加的，用户没要；随后又为「正文 14 段 vs 13 块」这个本来不是错的口径差
+派了一轮回去核对。用户指示把这条规矩写进本仓库，避免以后开单再犯。
+
+`.intentfold/charter/engineering.md` 的 `## Guidance` 新增一条
+**Acceptance criteria are the human's, not yours.**（charter 按规矩人类所有，本次是用户当面指示改的。）
