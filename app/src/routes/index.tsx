@@ -47,7 +47,7 @@ const COPY = {
     reset: 'Reset view',
 
     h1: 'A complete secondary-school course in mathematics and physics.',
-    lead: 'Built on the ten-year science curriculum led by Andrey Kolmogorov and the rigour of twentieth-century education.',
+    lead: 'Built on the Soviet ten-year school science curriculum: knowledge that connects, not just problems you can solve.',
     body: 'More than 1,500 teaching units and 16,000 exercises form an interconnected body of knowledge, adapted to your progress.',
     outcome:
       'Complete the course to prepare for university entrance examinations and further study in mathematics, science and engineering.',
@@ -85,7 +85,7 @@ const COPY = {
     reset: '复位视角',
 
     h1: '一套完整的中学数学与物理课程。',
-    lead: '基于柯尔莫戈洛夫主导制定的十年制理科大纲，植根于 20 世纪严谨的教育传统。',
+    lead: '基于苏联十年制学校理科大纲，让知识融会贯通，不只是会做题。',
     body: '1,500 多个教学单元和 16,000 多道习题，构成一个环环相扣的知识宇宙，并根据你的学习进度自适应呈现。',
     outcome:
       '完成这套课程，你将能够从容应对大学入学考试，并为继续学习数学、科学与工程打下坚实的基础。',
