@@ -31,7 +31,7 @@ export const Route = createFileRoute('/')({
 
 const COPY = {
   en: {
-    brandSub: 'The Lemma to Science',
+    brandSub: 'Secondary math & physics',
     navMap: 'Curriculum map',
     signIn: 'Sign in',
     startFree: 'Start learning free',
@@ -69,7 +69,7 @@ const COPY = {
     ctaSecondary: 'Open the curriculum map',
   },
   zh: {
-    brandSub: '引理阶梯 · 通向科学的引理',
+    brandSub: '知更 · 中学数学与物理',
     navMap: '课程地图',
     signIn: '登录',
     startFree: '免费开始学习',
@@ -167,27 +167,16 @@ function LandingLight() {
   const activeBook = allBooks.find((b) => b.book === openBook) ?? allBooks[0]
   const activeContents = activeBook?.contents ?? []
 
-  const sectionRow = (l: OutlineLesson) =>
-    l.ready ? (
-      <Link
-        key={l.id}
-        to="/card/$id"
-        params={{ id: l.cardId }}
-        className="lw-map-sec"
-        onClick={() => {
-          setMenuOpen(false)
-          setNavOpen(false)
-        }}
-      >
-        <b>{l.number}</b>
-        <span>{l.title}</span>
-      </Link>
-    ) : (
-      <div key={l.id} className="lw-map-sec off">
-        <b>{l.number}</b>
-        <span>{l.title}</span>
-      </div>
-    )
+  // The map on the landing page shows what the course covers; it is not a way
+  // in (STEMROBIN-197). No row navigates — a lesson is opened from /learn,
+  // behind the app shell. `ready` still distinguishes published units from the
+  // ones that are only announced.
+  const sectionRow = (l: OutlineLesson) => (
+    <div key={l.id} className={'lw-map-sec' + (l.ready ? '' : ' off')}>
+      <b>{l.number}</b>
+      <span>{l.title}</span>
+    </div>
+  )
 
   const curriculumMap = (
     <div className="lw-map">
@@ -260,7 +249,7 @@ function LandingLight() {
           <Link to="/" className="lw-brand">
             <BrandMark className="lw-brand-mark" size={34} decorative />
             <span className="lw-brand-name">
-              Lemma<em>Deck</em>
+              STEM<em>ROBIN</em>
               <small>{t.brandSub}</small>
             </span>
           </Link>
