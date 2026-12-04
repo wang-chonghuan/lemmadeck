@@ -50,11 +50,11 @@ export function CatalogSidebar({
             <span className={'sr-brand-name' + (locale === 'en' ? '' : ' sr-brand-name-zh')}>
               {locale === 'en' ? (
                 <>
-                  Lemma<b>Deck</b>
+                  STEM<b>ROBIN</b>
                 </>
               ) : (
                 <>
-                  引理<b>阶梯</b>
+                  知<b>更</b>
                 </>
               )}
             </span>

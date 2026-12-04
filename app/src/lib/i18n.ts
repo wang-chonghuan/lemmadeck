@@ -27,7 +27,7 @@ const STRINGS: Record<Locale, Record<string, string>> = {
   zh: {
     'switch.aria': '学习语言',
     'account.menu': '账户',
-    'brand.tagline': '通向科学的引理',
+    'brand.tagline': '中学数学与物理',
     'card.read': '课文',
     'card.exercises': '选择题',
     'card.writing': '书写题',
@@ -213,7 +213,7 @@ const STRINGS: Record<Locale, Record<string, string>> = {
   en: {
     'switch.aria': 'Learning language',
     'account.menu': 'Account',
-    'brand.tagline': 'The lemma to science',
+    'brand.tagline': 'Secondary math & physics',
     'card.read': 'Text',
     'card.exercises': 'Choice Questions',
     'card.writing': 'Written Exercises',
