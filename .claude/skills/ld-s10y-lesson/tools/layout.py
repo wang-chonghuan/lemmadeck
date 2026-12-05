@@ -408,7 +408,21 @@ def line_bands(ink: np.ndarray, content_w: int) -> list[tuple[int, int]]:
         # ——够不着「横线/黑边」的过宽判据，也够不着「孤立墨点」的过窄判据。
         # 印出来的字行不会只有中位行高的 1/7（7a p0254 实测 4px / 64px）。
         featherweight = band_h <= 0.15 * typical_h
-        decoration = edge_border or featherweight or (
+        # 比最小字高还矮的带里装不下铅字（上面 short_text 的字形筛选也用 0.25）。
+        # 但分数线和分隔横线一样矮，而它们是印出来的行，不能掉。两者的区别不在
+        # 高度也不在墨量，在墨是不是连成一道：横线的最宽连通域占满带宽（实测
+        # 6-8g p0161 0.66、9p p0047 0.74、9p p0149 0.73、7a p0010 1.00），
+        # 扫描浮尘的最宽连通域只占零头（8p p0073 0.04、7a p0008 0.06）。
+        speck = False
+        if not featherweight and band_h < 0.25 * typical_h:
+            labels, _ = ndimage.label(ink[a:b + 1])
+            widest = max(
+                (bounds[1].stop - bounds[1].start
+                 for bounds in ndimage.find_objects(labels) if bounds is not None),
+                default=0,
+            )
+            speck = widest < 0.5 * band_w
+        decoration = edge_border or featherweight or speck or (
             thin
             and (band_w > 0.3 * content_w or band_w < 0.05 * content_w)
             and not short_text
