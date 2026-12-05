@@ -1,12 +1,14 @@
-"""STEMROBIN-199: 备料 capability 的两条判据。
+"""STEMROBIN-199: 备料 capability 的三条判据。
 
-两条都是第一次跑 `brief` 当场踩到的，不是想出来的：
+三条都是跑 `brief` 当场踩到的，不是想出来的：
 
 1. `finalize` 失败时**照样写** audit.json。所以「audit.json 在」不等于这页收口过了。
    按文件存在判断，会把一页没转写的页标成「已验收，别动」，外部 agent 就跳过它，
    整课少一页还一路绿到装订。
-2. 全书图库里混着 `tbl-pNNNN-NN` 这种表格 id。拿 `\\d+` 去抓第一串数字，
+2. 全书图库里混着 `tbl-pNNNN-NN` 这种表格 id。拿 `\d+` 去抓第一串数字，
    `tbl-p0220-01` 会算成 220，把图号窗口推到两百开外。
+3. `brief` 会往 artifacts 下建持久 page.md。只是想看一课要动哪些页时也建，
+   894 课预检一遍就在仓库里铺出几千个空壳；`--dry` 必须一个都不建。
 """
 from __future__ import annotations
 
@@ -77,6 +79,16 @@ class FigureWindowTests(unittest.TestCase):
             write_page(a, 252, {"lines_md": 14, "errors": [],
                                 "figures": [{"id": "fig-57"}]})
             self.assertIn("图 58", p2c._figure_window(a, 252, 255))
+
+
+class DryRunTests(unittest.TestCase):
+    def test_the_scaffold_write_is_behind_the_dry_flag(self):
+        """只是冒烟：确认建 page.md 那一步受 --dry 管。端到端那条要跑真 PDF，太重，
+        实跑验证记在工单里。"""
+        import inspect
+        source = inspect.getsource(p2c.cmd_brief)
+        self.assertIn("not md_path.exists() and not a.dry", source,
+                      "建持久 page.md 的那一步必须受 --dry 管住")
 
 
 if __name__ == "__main__":

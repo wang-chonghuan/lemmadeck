@@ -843,7 +843,7 @@ def cmd_brief(a) -> int:
         regions = facts.get("candidate_regions") or []
         md_path = _page_dir(a, page) / "page.md"
         created = False
-        if not md_path.exists():
+        if not md_path.exists() and not a.dry:
             template = (work / "page.template.md").read_text(encoding="utf-8")
             template = template.replace('"printed_page": null',
                                         f'"printed_page": {page - offset}')
@@ -960,6 +960,10 @@ def cmd_brief(a) -> int:
     print(f"  {card['title']}　印刷 {printed_first}–{printed_end} / PDF {first:04d}–{last:04d}"
           f"（偏移 {offset:+d}）")
     print(f"  页 {len(page_rows)} 张：待转写 {len(todo)} 张，已验收边界页 {len(page_rows) - len(todo)} 张")
+    if a.dry:
+        missing = [r["page"] for r in page_rows if not (_page_dir(a, r["page"]) / "page.md").exists()]
+        print(f"  --dry：没有建任何持久 page.md；真跑时会建 {len(missing)} 份"
+              + (f"（{', '.join(f'{m:04d}' for m in missing)}）" if missing else ""))
     for row in page_rows:
         if row["created"]:
             print(f"    建了持久 page.md: {_page_dir(a, row['page']) / 'page.md'}")
@@ -996,6 +1000,8 @@ def main() -> int:
     p.add_argument("--out", default=None)
     p.add_argument("--dpi", type=int, default=300)
     p.add_argument("--force", action="store_true", help="重新 prepare，不复用 .tmp")
+    p.add_argument("--dry", action="store_true",
+                   help="只看这一课要动哪些页，不在 artifacts 下建任何持久 page.md")
     p.set_defaults(fn=cmd_brief)
 
     p = sub.add_parser("finalize", help="吸附裁图 + 规范化 + 页级体检")
