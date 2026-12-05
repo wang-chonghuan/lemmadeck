@@ -36,23 +36,32 @@ description: 按书名、章、节、连续编号单元、无编号补充习题�
 
 ## 备料与逐课交付
 
-用户通常只会给一句话：**「抽 5m 第 21–31 页」**或**「抽完 5、6、7 单元」**。
-这句话同时授权把指定且已完整的单元 upsert 到生产内容库。共享源页可一次备料，
-已通过且未变化的阶段不重跑：
+用户通常只会给一句话：**「抽 5m 的 math5-c1-s1-n5」**或**「抽 5m 第 21–31 页」**。
+这句话同时授权把指定且已完整的单元 upsert 到生产内容库。
+
+**一课就是一课。** 要哪一课就只读这一课自己的页，加上一页和下一页 —— `window` 按教材
+目录算出这个清单，`assemble --only` 照它读。整本读是正确性问题，不是性能问题：它把全书
+几百页的像素误读、未接上的开放块、别处的题号空洞全都拉进一次只想交付一课的交付里
+（STEMROBIN-206；8p 实测整本读 19 条红，窄读同一课零条）。
 
 ```bash
 set -e
 P=.claude/skills/ld-s10y-lesson/.venv/bin/python
 S=.claude/skills/ld-s10y-lesson/tools/p2c.py
+T=ssot-resources/soviet10year-textbooks/toc/5m/zh.json
+L=math5-c1-s1-n5
 
-for n in $(seq 21 31); do $P $S prepare --book 5m --page $n; done   # ① 在 .tmp 备料
+PAGES=$($P $S window --book 5m --toc $T --only "$L")    # ⓿ 这一课要读哪几页
+for n in $PAGES; do $P $S prepare --book 5m --page $n; done   # ① 在 .tmp 备料
 #   ② 逐页读 .tmp 中的 page.grid.png/template，把 page.md 写入持久 pages/<page>/
-for n in $(seq 21 31); do $P $S finalize --book 5m --page $n; done  # ③ 收口，必须全绿
+for n in $PAGES; do $P $S finalize --book 5m --page $n; done  # ③ 收口，必须全绿
 
-$P $S assemble  --book 5m --toc ssot-resources/soviet10year-textbooks/toc/5m/zh.json
+$P $S assemble  --book 5m --toc $T --only "$L"
 $P $S vectorize --book 5m
-$P $S assemble  --book 5m --toc ssot-resources/soviet10year-textbooks/toc/5m/zh.json
+$P $S assemble  --book 5m --toc $T --only "$L"
 ```
+
+整本重建索引（很少需要）才省掉 `--only`；那时门禁会把全书还没抽完的地方一并报出来。
 
 下面每次只交付一个已完整单元：
 
@@ -82,6 +91,12 @@ node .claude/skills/ld-s10y-lesson/tools/publish.mjs \
 ```
 
 - `assemble` 的 `--toc` **不能省**：课的 id 是从教材目录认领的，没有它产品里就没有地址
+- `--only` 的窗口默认最多 20 页。章末习题集（`*-ex`）和全书总复习本身就有二三十页，
+  核对页码无误后加 `--max-pages N` 放行；其余情况下这么宽的窗口意味着目录页码写错了
+- `window` 把窗口里还没转写的页打到 stderr。窗口边上缺一页是正常的（书还没抽到那里），
+  `assemble --only` 容得下；缺的是本课自己的页就得先补 ①②③
+- 窄读写 `book.json` 时只并入本课那一行，并把本次对账记在 `scoped_audit`；整册那份
+  `audit` 原样留着 —— 一次交付一课不该把「整册还剩什么没收口」抹掉
 - ③ 和 `assemble` 的对账**不通过就是没做完**，回到 ② 修，不允许放行
 - `finalize` 必须可重复执行：同一 `page.png` 和同一已收口图框要复用上次审计中的精确
   几何信息，禁止再次把精确框当粗框吸附，造成裁图像素和下游 FigureSpec 哈希漂移
