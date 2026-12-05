@@ -161,5 +161,132 @@ class FirstDeliveryTest(unittest.TestCase):
         self.assertEqual(self._run(scope={"1-甲", "2-乙"}, strict=True), 0)
 
 
+
+
+def write_toc(path: Path, cards: list[tuple[str, int, int, str]]) -> Path:
+    """cards: (id, printedNumber, printed page, title)"""
+    path.write_text(json.dumps({
+        "book": "sample", "contents": [{
+            "kind": "chapter", "id": "c1", "title": "第一章", "lessons": [
+                {"id": cid, "printedNumber": num, "page": page, "title": title}
+                for cid, num, page, title in cards
+            ],
+        }],
+    }, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+class LessonWindowTest(unittest.TestCase):
+    """STEMROBIN-206：交付一课只读这一课的页，加上一页和下一页。
+
+    `assemble` 读整本不是性能问题，是正确性问题：它把全书 300 页的像素误读、
+    开放块、题号空洞全都拉进一次只想交付一课的交付里。窗口来自目录 —— 目录在盘
+    上，印刷页到 PDF 页的偏移一册之内恒定，所以一课要读哪几页是算得出来的。
+    """
+
+    def setUp(self) -> None:
+        self._temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._temp.cleanup)
+        self.book = Path(self._temp.name) / "sample"
+        # 印刷页 = PDF 页 - 2，三课分别起于印刷页 1、4、6
+        for printed, page in ((1, 3), (2, 4), (3, 5), (4, 6), (5, 7), (6, 8), (7, 9)):
+            path = self.book / "pages" / f"{page:04d}" / "page.json"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            blocks = []
+            if printed in (1, 4, 6):
+                blocks.append({"kind": "h3",
+                               "lines": [f"{ {1: 1, 4: 2, 6: 3}[printed] }. 第{printed}页起"],
+                               "open": False})
+            blocks.append({"kind": "p", "lines": [f"印刷第 {printed} 页。"], "open": False})
+            path.write_text(json.dumps(
+                {"meta": {"page": page, "printed_page": printed}, "blocks": blocks},
+                ensure_ascii=False), encoding="utf-8")
+        self.toc = write_toc(Path(self._temp.name) / "toc.json", [
+            ("s-1", 1, 1, "第1页起"), ("s-2", 2, 4, "第4页起"), ("s-3", 3, 6, "第6页起"),
+        ])
+
+    def test_the_offset_is_read_off_a_page(self) -> None:
+        self.assertEqual(assemble.printed_page_offset(self.book), 2)
+
+    def test_the_window_is_the_lesson_plus_one_page_either_side(self) -> None:
+        # 第 2 课：印刷 4–5 是它自己，下一课起于印刷 6；前后各加一页 → 印刷 3–7
+        self.assertEqual(assemble.lesson_window(self.book, "s-2", self.toc),
+                         [5, 6, 7, 8, 9])
+
+    def test_the_last_lesson_still_gets_a_following_page(self) -> None:
+        self.assertEqual(assemble.lesson_window(self.book, "s-3", self.toc),
+                         [7, 8, 9])
+
+    def test_an_unknown_card_is_an_error(self) -> None:
+        with self.assertRaises(ValueError) as caught:
+            assemble.lesson_window(self.book, "s-9", self.toc)
+        self.assertIn("目录里没有卡片", str(caught.exception))
+
+    def test_too_wide_a_window_is_refused_and_says_how_to_override(self) -> None:
+        with self.assertRaises(ValueError) as caught:
+            assemble.lesson_window(self.book, "s-2", self.toc, max_pages=3)
+        self.assertIn("--max-pages 5", str(caught.exception))
+        self.assertEqual(assemble.lesson_window(self.book, "s-2", self.toc, max_pages=5),
+                         [5, 6, 7, 8, 9])
+
+    def _only(self, card_id: str) -> int:
+        with patch.object(assemble.mathcheck, "collect_and_check", return_value=([], [])):
+            return assemble.run(self.book, self.toc, PROFILE, strict=True, only=card_id)
+
+    def test_only_reads_the_window_and_writes_one_lesson(self) -> None:
+        self.assertEqual(self._only("s-2"), 0)
+
+        written = sorted(d.name for d in (self.book / "lessons").iterdir())
+        self.assertEqual(written, ["s-2"], "交付一课却写出了别的课")
+        index = json.loads((self.book / "book.json").read_text(encoding="utf-8"))
+        self.assertEqual(index["audit"]["scope"], ["s-2"])
+        self.assertEqual(index["audit"]["read_pages"], [5, 6, 7, 8, 9],
+                         "读的页超出了窗口")
+
+    def test_a_second_lesson_joins_the_index_instead_of_replacing_it(self) -> None:
+        self._only("s-2")
+        self._only("s-3")
+
+        index = json.loads((self.book / "book.json").read_text(encoding="utf-8"))
+        self.assertEqual([row["card_id"] for row in index["lessons"]], ["s-2", "s-3"],
+                         "后一次窄读把前一次的索引行冲掉了")
+
+    def test_the_whole_book_audit_survives_a_narrow_run(self) -> None:
+        with patch.object(assemble.mathcheck, "collect_and_check", return_value=([], [])):
+            assemble.run(self.book, self.toc, PROFILE, strict=False)
+        before = json.loads((self.book / "book.json").read_text(
+            encoding="utf-8"))["audit"]
+
+        self._only("s-2")
+
+        after = json.loads((self.book / "book.json").read_text(encoding="utf-8"))
+        self.assertEqual(after["audit"], before,
+                         "窄读把整册的对账记录抹掉了——整册还剩什么没收口就没人知道了")
+        self.assertEqual(after["scoped_audit"]["scope"], ["s-2"])
+
+    def test_closure_still_fires_when_the_boundary_page_is_missing(self) -> None:
+        """窗口特意把下一张卡的首页读进来，就是为了这条检查。
+
+        少了这条，本课越过边界的那几道题是**静默**丢的：装订照样产出一课、本卡自己
+        的题号照样连续、页级行数对账照样全绿。实测连续让三课漏题。
+        """
+        # 第 3 课起于印刷页 6（PDF 8）。把它撤掉，第 2 课就无从收口。
+        (self.book / "pages" / "0008" / "page.json").unlink()
+
+        self._only("s-2")
+
+        audit = json.loads((self.book / "book.json").read_text(
+            encoding="utf-8"))["scoped_audit"]
+        self.assertEqual([card["card_id"] for card in audit["unclosed_cards"]], ["s-2"],
+                         "窄读把收口检查跳掉了——越过边界的题会静默丢失")
+        # 这里只报不拦；拦是 pages2lesson 驱动的事（它把本卡的 unclosed_card 当硬失败）。
+        self.assertTrue(any("没收完" in w for w in audit["warnings"]))
+
+    def test_only_without_a_toc_is_refused(self) -> None:
+        with patch.object(assemble.mathcheck, "collect_and_check", return_value=([], [])):
+            self.assertEqual(
+                assemble.run(self.book, None, PROFILE, strict=True, only="s-2"), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

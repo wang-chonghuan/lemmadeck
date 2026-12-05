@@ -833,7 +833,10 @@ def _assemble_verdict(
         report.failures.append("assemble 没有写出 book.json——装订整体失败")
         return
     try:
-        audit = json.loads(index_path.read_text(encoding="utf-8")).get("audit", {})
+        index = json.loads(index_path.read_text(encoding="utf-8"))
+        # 窄读（`--only`）把本次的对账写在 `scoped_audit`，`audit` 留给整册那一份。
+        # 读错了就等于拿上一次整本跑的旧结果给这一课放行。
+        audit = index.get("scoped_audit") or index.get("audit", {})
     except (json.JSONDecodeError, OSError) as error:
         report.failures.append(f"book.json 读不出来: {error}")
         return
@@ -941,10 +944,18 @@ def phase_assemble(args, plan: dict, report: Report) -> bool:
     # 不去碰人或别的会话正在改的东西。
     before_dirt = _artifact_dirt(book_dir)
     completed = False
+    # 只读本课自己的页，加上一页和下一页（STEMROBIN-206）。整本读会把全书的像素
+    # 误读、未接上的开放块、别处的题号空洞都拉进这一次交付的门禁里。
+    only = ["--only", plan["card"]]
+    if plan.get("pdf_pages"):
+        span = len(plan["pdf_pages"]) + 2
+        if span > A.PAGE_WINDOW_MAX:
+            only += ["--max-pages", str(span)]
     for label, argv in (
-        ("assemble", ["assemble", "--book", args.book, "--toc", str(toc)]),
+        ("assemble", ["assemble", "--book", args.book, "--toc", str(toc)] + only),
         ("vectorize", ["vectorize", "--book", args.book]),
-        ("assemble(图库同步)", ["assemble", "--book", args.book, "--toc", str(toc)]),
+        ("assemble(图库同步)",
+         ["assemble", "--book", args.book, "--toc", str(toc)] + only),
     ):
         result = _run([sys.executable, str(P2C)] + argv)
         if label == "vectorize":
