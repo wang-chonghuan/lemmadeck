@@ -394,7 +394,11 @@ def line_bands(ink: np.ndarray, content_w: int) -> list[tuple[int, int]]:
             ]
             # A short final number can be lower than the Chinese body glyphs.
             short_text = bool(glyphs) and band_w >= 0.8 * typical_h
-        decoration = edge_border or (
+        # 下边距里的扫描浮尘：比本页正文行矮一个数量级，却卡在两个宽度判据中间
+        # ——够不着「横线/黑边」的过宽判据，也够不着「孤立墨点」的过窄判据。
+        # 印出来的字行不会只有中位行高的 1/7（7a p0254 实测 4px / 64px）。
+        featherweight = band_h <= 0.15 * typical_h
+        decoration = edge_border or featherweight or (
             thin
             and (band_w > 0.3 * content_w or band_w < 0.05 * content_w)
             and not short_text
