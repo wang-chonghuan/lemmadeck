@@ -61,14 +61,19 @@ S=.claude/skills/ld-s10y-lesson/tools/p2c.py
 
 ### cap2 装订
 ```bash
-$P $S assemble --book @@BOOK@@ --toc @@TOC@@
+$P $S assemble --book @@BOOK@@ --toc @@TOC@@ --lesson @@CARD@@
 ```
 `--toc` 不能省。本书 `exercise_numbering` 是 `@@EXERCISE_NUMBERING@@`。
+
+`--lesson` 也不能省：`assemble` 的参数是**书**，不给交付范围它会把整本书的每一课
+都重写一遍。本册别的课要是重算出来跟盘上不一样，你就会在交付自己这一课的同时
+顺手改掉它们（STEMROBIN-202）。给了 `--lesson`，范围外的课只报不写，它会打印
+一条「本次交付之外有 N 门课…未写入」——**那条是正常的，不用管，更不要去改那些课**。
 
 ### cap3 矢量化
 ```bash
 @@VECTORIZE_CMDS@@
-$P $S assemble --book @@BOOK@@ --toc @@TOC@@
+$P $S assemble --book @@BOOK@@ --toc @@TOC@@ --lesson @@CARD@@
 ```
 `vectorize` 之后**必须再 assemble 一次**，否则新 SVG 进不了全书图库。
 

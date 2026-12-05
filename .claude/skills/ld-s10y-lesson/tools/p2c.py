@@ -502,7 +502,8 @@ def cmd_assemble(a) -> int:
                         DEFAULT_PROFILE, strict=not a.lenient,
                         work=Path(a.work) / a.book,
                         exercise_numbering=_exercise_numbering(a),
-                        allow_rebind=a.allow_rebind)
+                        allow_rebind=a.allow_rebind,
+                        scope=set(a.lesson) if getattr(a, "lesson", None) else None)
 
 
 def cmd_reindex(a) -> int:
@@ -899,19 +900,17 @@ def cmd_brief(a) -> int:
     printed_end = printed_last if printed_last is not None else printed_first
     first, last = printed_first + offset, printed_end + offset
 
-    # 预检：本册有跨页洞的孤儿块时，交付这一课会顺手改写另一门不相干的课
+    # 本册跨页洞的孤儿块（STEMROBIN-201）。这些块重算时会落到别的课上，但 assemble
+    # 的 --lesson 交付范围已经挡住了写入（STEMROBIN-202），所以只报不拦。
     orphans = _gap_orphans(a)
     if orphans:
-        print(f"本册有 {len(orphans)} 个跨页洞的孤儿 cont 块（STEMROBIN-201）。"
-              "交付本课时 assemble 会重算整册，顺手改写它们落点上的课：",
-              file=sys.stderr)
+        print(f"注意：本册有 {len(orphans)} 个跨页洞的孤儿 cont 块（STEMROBIN-201），"
+              "重算时会落到这些课上：", file=sys.stderr)
         for o in orphans:
             print(f"  {o['ref']}  {o['kind']}  页 {o['from_page']} → {o['page']}"
                   f"  落进「{o['lands_in']}」", file=sys.stderr)
-        if not a.allow_holes:
-            print("拒绝备料。先把这些块处理掉，或者确认要带着这些改写一起交付、"
-                  "加 --allow-holes 重跑。", file=sys.stderr)
-            return 3
+        print("assemble 带 --lesson 跑就不会写到它们头上，BRIEF 里的命令已经带了。",
+              file=sys.stderr)
 
     out = Path(a.out) if a.out else Path(a.work) / "brief" / a.book / a.card
     from production import validate_output_owner
@@ -1104,8 +1103,6 @@ def main() -> int:
     p.add_argument("--force", action="store_true", help="重新 prepare，不复用 .tmp")
     p.add_argument("--dry", action="store_true",
                    help="只看这一课要动哪些页，不在 artifacts 下建任何持久 page.md")
-    p.add_argument("--allow-holes", action="store_true",
-                   help="本册有跨页洞的孤儿块时照样备料（会连带改写别的课）")
     p.set_defaults(fn=cmd_brief)
 
     p = sub.add_parser("readiness", help="哪些册现在可以直接批量跑")
@@ -1126,6 +1123,8 @@ def main() -> int:
     p.add_argument("--lenient", action="store_true", help="对账不通过也写出产物")
     p.add_argument("--allow-rebind", action="store_true",
                    help="允许重写已发布 edition 所绑定的 lesson.json（会打断绑定，确认要重新改写时才用）")
+    p.add_argument("--lesson", action="append",
+                   help="本次交付的课；给了就只写这几门，别的课算出来有变化只报不写")
     p.set_defaults(fn=cmd_assemble)
 
     p = sub.add_parser("reindex", help="从已保留原课重建索引，不重写课件")
