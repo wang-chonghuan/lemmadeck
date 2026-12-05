@@ -1194,7 +1194,8 @@ def main() -> int:
     p.set_defaults(fn=cmd_publish)
 
     a = ap.parse_args()
-    from production import validate_book, validate_lesson_owner, validate_output_owner, validate_workspace
+    from production import (validate_book, validate_lesson_identity,
+                            validate_output_owner, validate_workspace)
     validate_workspace(REPO)
     # readiness 不带 --book 时是扫全部册，没有单册可校验
     if getattr(a, "book", None) is not None:
@@ -1204,8 +1205,10 @@ def main() -> int:
     if getattr(a, "page", None) is not None:
         for page_dir in (_page_dir(a, a.page), _work_page_dir(a, a.page)):
             validate_output_owner(REPO, page_dir)
+    # 只验 id 本身。「这一册有没有这门课」要等 assemble 切完才知道，而且首次
+    # 交付的新课本来就还不在 book.json 里——在这里拦，新课一门都交付不出来。
     for lesson in getattr(a, "lesson", None) or []:
-        validate_lesson_owner(_book_dir(a), lesson)
+        validate_lesson_identity(lesson)
     return a.fn(a)
 
 

@@ -54,9 +54,14 @@ def validate_output_owner(repo: Path, path: Path) -> None:
         raise ValueError(f"output is outside this checkout or redirects its owner: {path}")
 
 
-def validate_lesson_owner(book: Path, lesson: str) -> None:
+def validate_lesson_identity(lesson: str) -> None:
+    """只验 id 本身，不问盘上有没有这门课——首次交付的新课还不存在。"""
     if not lesson or Path(lesson).name != lesson or lesson in {".", ".."}:
         raise ValueError(f"invalid lesson identity: {lesson!r}")
+
+
+def validate_lesson_owner(book: Path, lesson: str) -> None:
+    validate_lesson_identity(lesson)
     index = json.loads((book / "book.json").read_text(encoding="utf-8"))
     if not any((row.get("card_id") or row.get("id")) == lesson
                for row in index.get("lessons", [])):

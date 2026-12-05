@@ -121,5 +121,45 @@ class AssembleScopeTest(unittest.TestCase):
         self.assertEqual([w for w in warnings_of(self.book) if "2-乙" in w], [])
 
 
+class FirstDeliveryTest(unittest.TestCase):
+    """首次交付的新课还不在 book.json 里，--lesson 不能因此把它拦在门外。
+
+    STEMROBIN-204 的实验里，8p phy8-c2-s3-n43 是这一册的第一门课，
+    命令行预检 validate_lesson_owner 直接抛 ValueError，整条产线过不去。
+    """
+
+    def setUp(self) -> None:
+        self._temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._temp.cleanup)
+        self.book = Path(self._temp.name) / "sample"
+        write_page(self.book, 1, "1. 甲", "甲文一。")
+        write_page(self.book, 2, "2. 乙", "乙文一。")
+
+    def _run(self, scope, strict=False):
+        with patch.object(assemble.mathcheck, "collect_and_check", return_value=([], [])):
+            return assemble.run(self.book, None, PROFILE, strict=strict, scope=scope)
+
+    def test_a_lesson_that_does_not_exist_yet_is_still_written(self) -> None:
+        self._run(scope={"1-甲"})
+
+        self.assertEqual(prose_text(self.book, "1-甲"), "甲文一。",
+                         "首次交付的课没写出来")
+        self.assertFalse((self.book / "lessons" / "2-乙" / "lesson.json").is_file(),
+                         "范围外的课不该被写出来")
+
+    def test_a_mistyped_lesson_id_is_an_error(self) -> None:
+        """打错 id 的后果是一门课都不写，而且静悄悄的——必须红。"""
+        code = self._run(scope={"1-甲", "3-丙"}, strict=True)
+
+        self.assertEqual(code, 1)
+        errors = json.loads((self.book / "book.json").read_text(
+            encoding="utf-8"))["audit"]["errors"]
+        self.assertTrue([e for e in errors if "3-丙" in e],
+                        f"没点名找不到的课：{errors}")
+
+    def test_naming_every_lesson_is_not_an_error(self) -> None:
+        self.assertEqual(self._run(scope={"1-甲", "2-乙"}, strict=True), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

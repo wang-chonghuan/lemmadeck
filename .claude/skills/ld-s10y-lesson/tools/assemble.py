@@ -913,6 +913,17 @@ def run(
             "先查清它为什么变了；确实要重新改写它，加 --allow-rebind 重跑"
         )
 
+    if scope:
+        # 打错 id 的后果是这次交付一门课都不写，而且静悄悄的。切完才知道这一册
+        # 有哪些课，所以这道检查放在这里，不放在命令行预检（新课那时还不存在）。
+        missing = sorted(scope - {row["id"] for row in index})
+        if missing:
+            report["errors"].append(
+                "--lesson 点名的课这一册里没有：" + "、".join(missing)
+                + "。课 id 打错了，或者这一册的转写还没覆盖到它的页；"
+                "照这样跑下去，本次交付一门课都不会写出来"
+            )
+
     if outside_changed:
         report["warnings"].append(
             f"本次交付之外有 {len(outside_changed)} 门课重算后与盘上不符，已原样保留、未写入："
