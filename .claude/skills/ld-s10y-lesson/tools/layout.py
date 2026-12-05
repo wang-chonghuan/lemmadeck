@@ -130,6 +130,16 @@ def _single_fraction_row(ink: np.ndarray, a: int, b: int, line_h: float) -> bool
     """Distinguish tall inline fractions from two full text rows."""
     band = ink[a:b + 1].copy()
     height = band.shape[0]
+    # 分子、分数线、分母是被分数线串起来的，彼此只隔几个像素；两行正文之间隔的
+    # 是真行距。带里出现四分之一行高的整行空白，它就是两行，不是一个分式行。
+    # （8p 印刷页 174 的「…叫做 / 重力.」中间空 15px = 0.31 行高，而实测的真分式
+    # 行里 11/12 根本没有整行空白。）
+    blank = ~band.any(axis=1)
+    if blank.any():
+        edges = np.flatnonzero(np.diff(np.concatenate(
+            ([0], blank.view(np.int8), [0]))))
+        if int((edges[1::2] - edges[::2]).max()) >= 0.25 * line_h:
+            return False
     rules = []
     components, _ = ndimage.label(band)
     for bounds in ndimage.find_objects(components):
@@ -394,7 +404,11 @@ def line_bands(ink: np.ndarray, content_w: int) -> list[tuple[int, int]]:
             ]
             # A short final number can be lower than the Chinese body glyphs.
             short_text = bool(glyphs) and band_w >= 0.8 * typical_h
-        decoration = edge_border or (
+        # 下边距里的扫描浮尘：比本页正文行矮一个数量级，却卡在两个宽度判据中间
+        # ——够不着「横线/黑边」的过宽判据，也够不着「孤立墨点」的过窄判据。
+        # 印出来的字行不会只有中位行高的 1/7（7a p0254 实测 4px / 64px）。
+        featherweight = band_h <= 0.15 * typical_h
+        decoration = edge_border or featherweight or (
             thin
             and (band_w > 0.3 * content_w or band_w < 0.05 * content_w)
             and not short_text

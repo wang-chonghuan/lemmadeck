@@ -793,6 +793,7 @@ def run(
     work: Path | None = None,
     exercise_numbering: str = "book",
     allow_rebind: bool = False,
+    scope: set[str] | None = None,
 ) -> int:
     stream = load_stream(book)
     if not stream:
@@ -827,6 +828,7 @@ def run(
     out = book / "lessons"
     index = []
     rebind_blocked: list[tuple[str, list[str]]] = []
+    outside_changed: list[str] = []
     for i, l in enumerate(lessons, 1):
         lid = l.get("card_id") or f"{l['number'] or f'x{i}'}-{_slug(l['title'])}"
         d = out / lid
@@ -849,6 +851,18 @@ def run(
             ensure_ascii=False, indent=2) + "\n").encode("utf-8")
         rebound = edition_bindings_broken(book, lid, pending_lesson_bytes)
         frozen = bool(rebound) and not allow_rebind
+        # 本次交付只认这几门课。别的课照算（课边界、题号、图号都要整本才算得出来），
+        # 但算出来跟盘上不一样就不写、报出来——交付一门课不该顺手改另一门。
+        out_of_scope = scope is not None and lid not in scope
+        if out_of_scope:
+            existing = (d / "lesson.json").read_bytes() if (d / "lesson.json").is_file() else None
+            if existing != pending_lesson_bytes:
+                # 不写，但这不算本次交付的过错：交付一门课的人管不了另一门课为什么会变。
+                # 所以记成警告，不要走 rebind 那条 error ——否则门禁永远红着，
+                # 跑的人就学会了无视它。
+                frozen = True
+                rebound = []
+                outside_changed.append(lid)
         md = [f"# {l['printed_title'] or l['title']}", ""]
         if head:
             md += [f"> {head}", ""]
@@ -881,7 +895,8 @@ def run(
                 root=book,
             )
         if frozen:
-            rebind_blocked.append((lid, rebound))
+            if rebound:
+                rebind_blocked.append((lid, rebound))
         else:
             write_if_changed(d / "lesson.json", pending_lesson_bytes, root=book)
         index.append({"id": lid, "card_id": l.get("card_id"),
@@ -896,6 +911,24 @@ def run(
             f"（{', '.join(editions)}）；已保留该课全部原文件（lesson.json / lesson.md / "
             "exercises.json）、未写入。若本次交付本不该动这一课，"
             "先查清它为什么变了；确实要重新改写它，加 --allow-rebind 重跑"
+        )
+
+    if scope:
+        # 打错 id 的后果是这次交付一门课都不写，而且静悄悄的。切完才知道这一册
+        # 有哪些课，所以这道检查放在这里，不放在命令行预检（新课那时还不存在）。
+        missing = sorted(scope - {row["id"] for row in index})
+        if missing:
+            report["errors"].append(
+                "--lesson 点名的课这一册里没有：" + "、".join(missing)
+                + "。课 id 打错了，或者这一册的转写还没覆盖到它的页；"
+                "照这样跑下去，本次交付一门课都不会写出来"
+            )
+
+    if outside_changed:
+        report["warnings"].append(
+            f"本次交付之外有 {len(outside_changed)} 门课重算后与盘上不符，已原样保留、未写入："
+            + "、".join(outside_changed)
+            + "。要一起改写就把它们加进 --lesson"
         )
 
     write_if_changed(book / "book.json", (json.dumps(

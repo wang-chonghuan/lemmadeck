@@ -18,7 +18,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -500,7 +502,8 @@ def cmd_assemble(a) -> int:
                         DEFAULT_PROFILE, strict=not a.lenient,
                         work=Path(a.work) / a.book,
                         exercise_numbering=_exercise_numbering(a),
-                        allow_rebind=a.allow_rebind)
+                        allow_rebind=a.allow_rebind,
+                        scope=set(a.lesson) if getattr(a, "lesson", None) else None)
 
 
 def cmd_reindex(a) -> int:
@@ -615,6 +618,493 @@ def cmd_publish(a) -> int:
     return subprocess.run(args).returncode
 
 
+# ------------------------------------------- cap8 备料：给外部 agent 的自包含工作目录
+BRIEF_ASSETS = SKILL / "references" / "brief"
+IMAGE_SKILL = REPO / ".agents" / "skills" / "ld-s10y-image"
+DEFAULT_TOC_ROOT = Path("ssot-resources/soviet10year-textbooks/toc")
+
+BRIEF_REFS = (
+    ("cap1-转写契约.md", "SKILL.md", (206, 281)),
+    ("cap4-现代版契约.md", "SKILL.md", (333, 400)),
+    ("edition-text-contract.md", "references/edition-text-contract.md", None),
+    ("figure-generation.md", "references/figure-generation.md", None),
+    ("production-resume.md", "references/production-resume.md", None),
+)
+BRIEF_IMAGE_REFS = ("figure-spec.md", "quality-gate.md", "routing.md")
+
+
+def _toc_path(a) -> Path:
+    if getattr(a, "toc", None):
+        return Path(a.toc)
+    return DEFAULT_TOC_ROOT / a.book / "zh.json"
+
+
+def _toc_cards(toc: dict) -> list[dict]:
+    cards: list[dict] = []
+    for chapter in toc.get("contents", []):
+        for section in chapter.get("lessons", []):
+            topics = section.get("topics") or []
+            rows = topics or [section]
+            for row in rows:
+                cards.append({
+                    "id": row.get("id") or section.get("id"),
+                    "page": row.get("page"),
+                    "title": row.get("title") or section.get("title"),
+                    "section": section.get("title"),
+                })
+    return cards
+
+
+def _page_meta(md_path: Path) -> dict:
+    try:
+        meta, _ = B.parse(md_path.read_text(encoding="utf-8"))
+        return meta or {}
+    except Exception:
+        return {}
+
+
+def _pdf_offset(a) -> int:
+    """物理页 - 印刷页。从本书已填 printed_page 的页里取众数。"""
+    if getattr(a, "offset", None) is not None:
+        return int(a.offset)
+    votes: dict[int, int] = {}
+    for page_dir in sorted((_book_dir(a) / "pages").glob("[0-9][0-9][0-9][0-9]")):
+        printed = _page_meta(page_dir / "page.md").get("printed_page")
+        if isinstance(printed, int):
+            delta = int(page_dir.name) - printed
+            votes[delta] = votes.get(delta, 0) + 1
+    if not votes:
+        raise SystemExit(
+            f"无法推断 {a.book} 的 PDF 偏移：还没有任何已填 printed_page 的页。"
+            f"显式传 --offset <物理页减印刷页>")
+    return max(votes.items(), key=lambda kv: kv[1])[0]
+
+
+def _page_is_accepted(a, page: int) -> bool:
+    """失败的 finalize 也会写 audit.json，所以文件在不等于这页收口过了。"""
+    audit_path = _page_dir(a, page) / "audit.json"
+    if not audit_path.exists():
+        return False
+    try:
+        audit = json.loads(audit_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return False
+    return not audit.get("errors") and int(audit.get("lines_md") or 0) > 0
+
+
+def _heading_is_card(card: dict, heading: str | None) -> bool:
+    """块流里的 h3 标题行是不是 TOC 上这张卡片。
+
+    标题行长这样：`27. 力`、`**60. 力和动量**`。卡片 id 末尾带 `-n27`，所以编号
+    对得上就够了；没有编号的卡片（提要、补充习题）退回比标题文字。
+    """
+    if not heading:
+        return False
+    text = heading.strip().strip("*").strip()
+    matched = re.match(r"(\d+)\s*[.．、]\s*(.*)", text)
+    number, title = (matched.group(1), matched.group(2).strip()) if matched else (None, text)
+    card_number = re.search(r"-n(\d+)$", str(card.get("id") or ""))
+    if number and card_number:
+        return number == card_number.group(1)
+    return bool(card.get("title")) and title == str(card["title"]).strip()
+
+
+def _gap_orphans(a) -> list[dict]:
+    """本册里「接不上、而且跨着未转写页洞」的 cont 块。
+
+    这种块 assemble 只记一条 warning，然后照样把它挂到前面那张还没收口的卡片上
+    —— 哪怕中间隔了几十页没转写的书（STEMROBIN-201）。后果是：随便交付本册哪一课，
+    `assemble` 重算整册时都会顺手改写另一门不相干的课。派活之前必须先说清楚。
+    """
+    import assemble as AS
+    import blocks as B
+    transparent = ("foot", "fig", "cap")
+    try:
+        stream = AS.load_stream(_book_dir(a))
+    except Exception:
+        return []
+    present = {b["page"] for b in stream}
+    out: list[dict] = []
+    kept: list[dict] = []
+    current = None
+    for b in stream:
+        if b["kind"] == "h3":
+            current = B.text_of(b)
+        prev = next((x for x in reversed(kept) if x["kind"] not in transparent), None)
+        if b["kind"] in transparent:
+            kept.append(dict(b))
+            continue
+        if b.get("cont"):
+            paired = (
+                prev is not None and prev.get("open")
+                and prev["kind"] == b["kind"]
+                and not (b["kind"] == "ex"
+                         and prev.get("label") not in (None, b.get("label")))
+            )
+            if paired:
+                prev["lines"] += b["lines"]
+                prev["open"] = b.get("open", False)
+                continue
+            prev_page = prev["page"] if prev else None
+            # 相邻页接不上只是标注错，内容本来就属于附近那一课；跨着没转写的页才是归错门
+            if prev_page is not None and any(
+                    page not in present for page in range(prev_page + 1, b["page"])):
+                out.append({"ref": b["ref"],
+                            "kind": b["kind"] + str(b.get("label") or ""),
+                            "from_page": prev_page, "page": b["page"],
+                            "lands_in": current})
+        kept.append(dict(b))
+    return out
+
+
+def _figure_window(a, first: int, last: int) -> str:
+    """本课的图号应落在哪一段：前一张已登记图之后、后一张之前。"""
+    before, after = [], []
+    for page_dir in sorted((_book_dir(a) / "pages").glob("[0-9][0-9][0-9][0-9]")):
+        audit_path = page_dir / "audit.json"
+        if not audit_path.exists():
+            continue
+        try:
+            audit = json.loads(audit_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            continue
+        page = int(page_dir.name)
+        for figure in audit.get("figures") or []:
+            # 只数 fig-NN；tbl-pNNNN-NN 是表格，编号体系不同，混进来会把窗口算错
+            match = re.fullmatch(r"fig-(\d+)", str(figure.get("id") or ""))
+            if not match:
+                continue
+            number = int(match.group(1))
+            # 边界页已收口时，它上面登记的图属于邻课，算在窗口外
+            if page <= first:
+                before.append(number)
+            if page >= last:
+                after.append(number)
+    low = max(before) + 1 if before else None
+    high = min(after) - 1 if after else None
+    if low and high and low <= high:
+        return f"图号应落在 **图 {low} – 图 {high}** 之间（前后页已登记的图号夹出来的）"
+    if low:
+        return f"图号应从 **图 {low}** 往后排（前一张已登记的是图 {low - 1}）"
+    return "本书前后页还没有已登记的图号，按扫描件上印的图号写"
+
+
+def _nearest_published(a, cards: list[dict], card_id: str, edition: str) -> tuple[str | None, list[str]]:
+    """同册最近的已发布现代版课，以及它用到的图。"""
+    lessons_root = _book_dir(a) / "editions" / edition / "lessons"
+    if not lessons_root.is_dir():
+        return None, []
+    published = {d.name for d in lessons_root.iterdir() if d.is_dir()}
+    order = [c["id"] for c in cards]
+    if card_id not in order:
+        return None, []
+    here = order.index(card_id)
+    ranked = sorted((c for c in order if c in published),
+                    key=lambda cid: abs(order.index(cid) - here))
+    best_with_figures = None
+    for cid in ranked:
+        figures_path = lessons_root / cid / "figures.json"
+        ids: list[str] = []
+        if figures_path.exists():
+            try:
+                payload = json.loads(figures_path.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError):
+                payload = []
+            rows = payload if isinstance(payload, list) else payload.get("figures") or []
+            ids = [str(r.get("id")) for r in rows if isinstance(r, dict) and r.get("id")]
+        if ids and best_with_figures is None:
+            best_with_figures = (cid, ids)
+    if ranked and best_with_figures and best_with_figures[0] != ranked[0]:
+        return ranked[0], list(best_with_figures[1])
+    if best_with_figures:
+        return best_with_figures
+    return (ranked[0] if ranked else None), []
+
+
+def _copy_slice(src: Path, dst: Path, span: tuple[int, int] | None) -> None:
+    text = src.read_text(encoding="utf-8")
+    if span:
+        lines = text.splitlines(keepends=True)
+        text = "".join(lines[span[0] - 1:span[1]])
+    dst.write_text(text, encoding="utf-8")
+
+
+def _profile_rules() -> list[str]:
+    """转写约定从 profile 读，不要在 brief 里硬写——各书的句点、标号体系不一样。"""
+    profile = json.loads(DEFAULT_PROFILE.read_text(encoding="utf-8"))
+    period = profile.get("sentence_period")
+    period_name = {".": "半角句点 `.`", "。": "全角句号 `。`"}.get(period, f"`{period}`")
+    markers = profile.get("enum_marker_sequence") or []
+    rows = [
+        "| 项 | 本书取值 |",
+        "|---|---|",
+        f"| 正文句末 | **{period_name}** —— 凭印象最容易写反的就是这一条 |",
+        f"| 其余中文标点 | {profile.get('cjk_punctuation')} |",
+        f"| 数字 / 拉丁字母 | {profile.get('digits')} / {profile.get('latin')} |",
+        f"| 数学区减号 | {profile.get('math_minus')} `-` |",
+        f"| 分式 / 上下标 | `{profile.get('fraction_macro')}` / {profile.get('script_style')}"
+        f"（`x^2`，不要 Unicode 上标） |",
+        f"| 小问标号 | {profile.get('enum_marker_script')}"
+        + (f" {' '.join(m + ')' for m in markers[:6])}" if markers else "")
+        + " |",
+        f"| 开区间 | {profile.get('interval_notation')} |",
+        "",
+    ]
+    rows += [f"- {note}" for note in profile.get("notes") or []]
+    return rows
+
+
+def cmd_readiness(a) -> int:
+    """哪些册现在可以直接派出去批量跑，哪些得先处理 STEMROBIN-201。
+
+    判据只有一条硬的：本册有没有跨页洞的孤儿 cont 块。有，就意味着交付本册任何一课，
+    assemble 都会顺手改写另一门不相干的课；没有，这一册就可以无人值守地跑。
+    """
+    root = Path(a.root)
+    books = [a.book] if a.book else sorted(
+        d.name for d in root.iterdir() if (d / "pages").is_dir())
+    rows = []
+    for book in books:
+        probe = argparse.Namespace(**{**vars(a), "book": book})
+        try:
+            orphans = _gap_orphans(probe)
+        except Exception as error:                      # 单册坏了不该挡住整张表
+            rows.append((book, None, None, None, str(error)[:40]))
+            continue
+        bdir = root / book
+        pages = sum(1 for d in (bdir / "pages").glob("[0-9][0-9][0-9][0-9]")
+                    if (d / "audit.json").exists())
+        done = sum(1 for d in (bdir / "lessons").glob("*")
+                   if (d / "lesson.json").exists()) if (bdir / "lessons").is_dir() else 0
+        rows.append((book, len(orphans), pages, done, None))
+
+    width = max(len(r[0]) for r in rows) if rows else 4
+    print(f"{'册':<{width}}  {'跨洞孤儿':>8}  {'已转写页':>8}  {'已产课':>6}  判定")
+    ready = []
+    for book, orphans, pages, done, error in rows:
+        if error is not None:
+            print(f"{book:<{width}}  {'—':>8}  {'—':>8}  {'—':>6}  扫描失败：{error}")
+            continue
+        verdict = "可以批量跑" if orphans == 0 else f"先处理 {orphans} 个孤儿块（STEMROBIN-201）"
+        if orphans == 0:
+            ready.append(book)
+        print(f"{book:<{width}}  {orphans:>8}  {pages:>8}  {done:>6}  {verdict}")
+    print()
+    print(f"现在可以直接批量跑的册：{' '.join(ready) if ready else '（没有）'}")
+    return 0
+
+
+def cmd_brief(a) -> int:
+    toc_path = _toc_path(a)
+    if not toc_path.exists():
+        print(f"ERROR: 找不到 TOC {toc_path}", file=sys.stderr)
+        return 2
+    toc = json.loads(toc_path.read_text(encoding="utf-8"))
+    cards = _toc_cards(toc)
+    index = {c["id"]: i for i, c in enumerate(cards)}
+    if a.card not in index:
+        print(f"ERROR: {toc_path} 里没有卡片 {a.card}", file=sys.stderr)
+        return 2
+    here = index[a.card]
+    card = cards[here]
+    printed_first = card["page"]
+    printed_last = cards[here + 1]["page"] if here + 1 < len(cards) else None
+    if printed_first is None:
+        print(f"ERROR: {a.card} 在 TOC 里没有起始页", file=sys.stderr)
+        return 2
+    offset = _pdf_offset(a)
+    # 下一张卡片的起始印刷页同时是本课的最后一页（同一页上换课是常态）
+    printed_end = printed_last if printed_last is not None else printed_first
+    first, last = printed_first + offset, printed_end + offset
+
+    # 本册跨页洞的孤儿块（STEMROBIN-201）。这些块重算时会落到别的课上，但 assemble
+    # 的 --lesson 交付范围已经挡住了写入（STEMROBIN-202），所以只报不拦。
+    orphans = _gap_orphans(a)
+    mine = [o for o in orphans if _heading_is_card(card, o["lands_in"])]
+    others = [o for o in orphans if o not in mine]
+    if others:
+        print(f"注意：本册有 {len(others)} 个跨页洞的孤儿 cont 块落在别的课上"
+              "（STEMROBIN-201）：", file=sys.stderr)
+        for o in others:
+            print(f"  {o['ref']}  {o['kind']}  页 {o['from_page']} → {o['page']}"
+                  f"  落进「{o['lands_in']}」", file=sys.stderr)
+        print("assemble 带 --lesson 跑不会写到它们头上，BRIEF 里的命令已经带了。",
+              file=sys.stderr)
+    if mine:
+        # 交付范围保护的是别的课。落进本课的孤儿块会被正常写进交付物里，
+        # 挡不住——那就是把一段别处的课文塞进这一课，必须先把缺的页补上。
+        print(f"\n拒绝备料：有 {len(mine)} 个跨页洞的孤儿块会被算进本课：",
+              file=sys.stderr)
+        for o in mine:
+            print(f"  {o['ref']}  {o['kind']}  上块在页 {o['from_page']}，"
+                  f"本块在页 {o['page']}", file=sys.stderr)
+        print(f"本课是印刷页 {printed_first}–{printed_end}（物理页 {first}–{last}）。"
+              "这些块来自更后面的页，中间整段没转写，交付出去就是把别处的内容"
+              "写进本课。先把中间缺的页转写出来，或者改派别的课。", file=sys.stderr)
+        return 3
+
+    out = Path(a.out) if a.out else Path(a.work) / "brief" / a.book / a.card
+    from production import validate_output_owner
+    validate_output_owner(REPO, out)
+    for sub_dir in ("refs", "example"):
+        target = out / sub_dir
+        if target.exists():
+            for child in sorted(target.rglob("*"), reverse=True):
+                child.unlink() if child.is_file() else child.rmdir()
+        target.mkdir(parents=True, exist_ok=True)
+
+    # ① 每页 prepare + 补建持久 page.md
+    page_rows = []
+    for page in range(first, last + 1):
+        accepted = _page_is_accepted(a, page)
+        work = _work_page_dir(a, page)
+        if not (work / "page.png").exists() or a.force:
+            prepared = argparse.Namespace(**vars(a))
+            prepared.page = page
+            prepared.dpi = a.dpi
+            prepared.force = a.force
+            with open(os.devnull, "w", encoding="utf-8") as sink:
+                stdout, sys.stdout = sys.stdout, sink
+                try:
+                    cmd_prepare(prepared)
+                finally:
+                    sys.stdout = stdout
+        layout_path = work / "layout.json"
+        facts = json.loads(layout_path.read_text(encoding="utf-8")) if layout_path.exists() else {}
+        lines = len(facts.get("line_bands") or [])
+        regions = facts.get("candidate_regions") or []
+        md_path = _page_dir(a, page) / "page.md"
+        created = False
+        if not md_path.exists() and not a.dry:
+            template = (work / "page.template.md").read_text(encoding="utf-8")
+            template = template.replace('"printed_page": null',
+                                        f'"printed_page": {page - offset}')
+            md_path.parent.mkdir(parents=True, exist_ok=True)
+            md_path.write_text(template, encoding="utf-8")
+            created = True
+        page_rows.append({"page": page, "printed": page - offset, "accepted": accepted,
+                          "lines": lines, "regions": regions, "created": created})
+
+    # ② 契约片段
+    ref_lines = ["| 文件 | 是什么 |", "|---|---|"]
+    for name, rel, span in BRIEF_REFS:
+        _copy_slice(SKILL / rel, out / "refs" / name, span)
+    for name in BRIEF_IMAGE_REFS:
+        _copy_slice(IMAGE_SKILL / "references" / name, out / "refs" / name, None)
+    ref_notes = {
+        "cap1-转写契约.md": "块格式和转写要点，逐条照做",
+        "cap4-现代版契约.md": "现代版改写规则",
+        "edition-text-contract.md": "edition 字段契约",
+        "figure-spec.md": "FigureSpec 字段",
+        "quality-gate.md": "图的验收判据",
+        "routing.md": "图走哪种 mode",
+        "figure-generation.md": "图生成流程",
+        "production-resume.md": "交付 SOP",
+    }
+    for name, note in ref_notes.items():
+        ref_lines.append(f"| `refs/{name}` | {note} |")
+
+    # ③ 范例
+    for row in page_rows:
+        if row["accepted"]:
+            src = _page_dir(a, row["page"]) / "page.md"
+            shutil.copy2(src, out / "example" / f"page-{row['page']:04d}-已验收.md")
+            ref_lines.append(
+                f"| `example/page-{row['page']:04d}-已验收.md` | 本课边界页，已验收，转写风格照它 |")
+    neighbour, figure_ids = _nearest_published(a, cards, a.card, a.edition)
+    if neighbour:
+        src = _book_dir(a) / "editions" / a.edition / "lessons" / neighbour
+        dst = out / "example" / f"lesson-{neighbour}-已发布"
+        dst.mkdir(parents=True, exist_ok=True)
+        for item in sorted(src.glob("*.json")):
+            shutil.copy2(item, dst / item.name)
+        ref_lines.append(f"| `example/lesson-{neighbour}-已发布/` | 同册最近的已发布现代版课，照它的形状写 |")
+    for figure_id in figure_ids[:1]:
+        spec = _book_dir(a) / "editions" / a.edition / "figures" / f"{figure_id}.spec.json"
+        png = _book_dir(a) / "figures" / f"{figure_id}.png"
+        if spec.exists():
+            shutil.copy2(spec, out / "example" / spec.name)
+            ref_lines.append(f"| `example/{spec.name}` | 同册已验收的图 spec，grid/axis/arrow 字段照它 |")
+        if png.exists():
+            shutil.copy2(png, out / "example" / png.name)
+    for asset in ("functionGraph-可用例.spec.json", "functionGraph-可用例.png"):
+        shutil.copy2(BRIEF_ASSETS / asset, out / "example" / asset)
+    ref_lines.append("| `example/functionGraph-可用例.spec.json` | **见第 4 节**，必读 |")
+
+    # ④ BRIEF.md
+    todo = [r for r in page_rows if not r["accepted"]]
+    page_table = ["| PDF 物理页 | 印刷页 | 状态 | 印刷行 | 候选裁图区 |", "|---|---|---|---|---|"]
+    for row in page_rows:
+        regions = "、".join(
+            f"`{r['id']}` box {r['box']}（跨 {r['printed_rows']} 行）" for r in row["regions"]
+        ) or "0 个"
+        page_table.append(
+            f"| {row['page']:04d} | {row['printed']} | "
+            f"{'已验收，别动' if row['accepted'] else '**待转写**'} | {row['lines']} | {regions} |")
+    figure_facts = ["### 图", "", _figure_window(a, first, last), ""]
+    total_regions = sum(len(r["regions"]) for r in todo)
+    if total_regions:
+        figure_facts.append(f"待转写各页一共 {total_regions} 个候选裁图区，框已经由机器量好，"
+                            f"块头写 `<!-- fig 图 N region rX -->` 就能取回精确框。")
+    else:
+        figure_facts.append("待转写各页没有候选裁图区 —— 本课大概率没有新图。")
+    exercise_numbering = _exercise_numbering(a)
+
+    template = (BRIEF_ASSETS / "BRIEF.template.md").read_text(encoding="utf-8")
+    replacements = {
+        "@@REPO@@": str(REPO),
+        "@@BOOK@@": a.book,
+        "@@CARD@@": a.card,
+        "@@TITLE@@": f"{card['title']}（{card['section']}）",
+        "@@PRINTED_RANGE@@": f"{printed_first}–{printed_end}",
+        "@@PHYSICAL_RANGE@@": f"{first:04d}–{last:04d}",
+        "@@OFFSET@@": f"+{offset}" if offset >= 0 else str(offset),
+        "@@EDITION@@": a.edition,
+        "@@TOC@@": str(toc_path),
+        "@@WORKDIR@@": str(Path(a.work) / a.book / "pages"),
+        "@@ADAPTDIR@@": str(Path(a.work) / "adapt" / a.book / a.edition / "lessons"),
+        "@@EXERCISE_NUMBERING@@": exercise_numbering,
+        "@@REF_TABLE@@": "\n".join(ref_lines),
+        "@@PAGE_TABLE@@": "\n".join(page_table),
+        "@@FIGURE_FACTS@@": "\n".join(figure_facts),
+        "@@PROFILE_PATH@@": str(DEFAULT_PROFILE.relative_to(REPO)),
+        "@@PROFILE_RULES@@": "\n".join(_profile_rules()),
+        "@@FINALIZE_CMDS@@": "\n".join(
+            f"$P $S finalize --book {a.book} --page {r['page']}" for r in todo) or "# 本课没有待转写的页",
+        "@@VECTORIZE_CMDS@@": "\n".join(
+            f"$P $S vectorize --book {a.book} --page {r['page']}"
+            for r in todo if r["regions"]) or f"$P $S vectorize --book {a.book}",
+    }
+    brief = template
+    for key, value in replacements.items():
+        brief = brief.replace(key, value)
+    (out / "BRIEF.md").write_text(brief, encoding="utf-8")
+
+    prompt = (
+        f"读 {out}/BRIEF.md，按它做完 {a.book} 的 {a.card}。\n\n"
+        f"BRIEF 里的 refs/ 和 example/ 已经摆好，不要去仓库里翻别的文件。\n"
+        f"每一步跑完贴出门禁输出，红的回去改，不许放行。\n"
+        f"做到 push 为止，不要 publish 到生产库。\n"
+        f"第一次调工具之前，先说你实际有多大上下文窗口。\n")
+    (out / "PROMPT.txt").write_text(prompt, encoding="utf-8")
+
+    print(f"[brief] {a.book} {a.card} -> {out}")
+    print(f"  {card['title']}　印刷 {printed_first}–{printed_end} / PDF {first:04d}–{last:04d}"
+          f"（偏移 {offset:+d}）")
+    print(f"  页 {len(page_rows)} 张：待转写 {len(todo)} 张，已验收边界页 {len(page_rows) - len(todo)} 张")
+    if a.dry:
+        missing = [r["page"] for r in page_rows if not (_page_dir(a, r["page"]) / "page.md").exists()]
+        print(f"  --dry：没有建任何持久 page.md；真跑时会建 {len(missing)} 份"
+              + (f"（{', '.join(f'{m:04d}' for m in missing)}）" if missing else ""))
+    for row in page_rows:
+        if row["created"]:
+            print(f"    建了持久 page.md: {_page_dir(a, row['page']) / 'page.md'}")
+    print(f"  契约 {len(BRIEF_REFS) + len(BRIEF_IMAGE_REFS)} 份，范例 "
+          f"{len(list((out / 'example').iterdir()))} 件")
+    print(f"  粘这一句进外部 agent：{out / 'PROMPT.txt'}")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(prog="p2c.py", description="扫描教材 → 小节 + 题")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -633,6 +1123,28 @@ def main() -> int:
     common(p); p.add_argument("--dpi", type=int, default=300)
     p.add_argument("--force", action="store_true"); p.set_defaults(fn=cmd_prepare)
 
+    p = sub.add_parser("brief", help="备料：给外部 agent 的自包含工作目录")
+    common(p, page=False)
+    p.add_argument("--card", required=True, help="TOC 里的卡片 id，可以还没产出")
+    p.add_argument("--edition", default="modern-us-neutral")
+    p.add_argument("--toc", default=None)
+    p.add_argument("--offset", type=int, default=None, help="物理页减印刷页；默认从已有页推断")
+    p.add_argument("--out", default=None)
+    p.add_argument("--dpi", type=int, default=300)
+    p.add_argument("--force", action="store_true", help="重新 prepare，不复用 .tmp")
+    p.add_argument("--dry", action="store_true",
+                   help="只看这一课要动哪些页，不在 artifacts 下建任何持久 page.md")
+    p.set_defaults(fn=cmd_brief)
+
+    p = sub.add_parser("readiness", help="哪些册现在可以直接批量跑")
+    p.add_argument("--book", default=None, help="只看一册；不给就扫全部")
+    p.add_argument("--root", default=str(DEFAULT_ROOT))
+    p.add_argument("--books", default=str(DEFAULT_BOOKS))
+    p.add_argument("--work", default=str(DEFAULT_WORK))
+    p.add_argument("--series", default=None)
+    p.add_argument("--pdf", default=None)
+    p.set_defaults(fn=cmd_readiness)
+
     p = sub.add_parser("finalize", help="吸附裁图 + 规范化 + 页级体检")
     common(p); p.set_defaults(fn=cmd_finalize)
 
@@ -642,6 +1154,8 @@ def main() -> int:
     p.add_argument("--lenient", action="store_true", help="对账不通过也写出产物")
     p.add_argument("--allow-rebind", action="store_true",
                    help="允许重写已发布 edition 所绑定的 lesson.json（会打断绑定，确认要重新改写时才用）")
+    p.add_argument("--lesson", action="append",
+                   help="本次交付的课；给了就只写这几门，别的课算出来有变化只报不写")
     p.set_defaults(fn=cmd_assemble)
 
     p = sub.add_parser("reindex", help="从已保留原课重建索引，不重写课件")
@@ -680,16 +1194,21 @@ def main() -> int:
     p.set_defaults(fn=cmd_publish)
 
     a = ap.parse_args()
-    from production import validate_book, validate_lesson_owner, validate_output_owner, validate_workspace
+    from production import (validate_book, validate_lesson_identity,
+                            validate_output_owner, validate_workspace)
     validate_workspace(REPO)
-    validate_book(REPO, a.book)
-    for root in (Path(a.root) / a.book, Path(a.work) / a.book):
-        validate_output_owner(REPO, root)
+    # readiness 不带 --book 时是扫全部册，没有单册可校验
+    if getattr(a, "book", None) is not None:
+        validate_book(REPO, a.book)
+        for root in (Path(a.root) / a.book, Path(a.work) / a.book):
+            validate_output_owner(REPO, root)
     if getattr(a, "page", None) is not None:
         for page_dir in (_page_dir(a, a.page), _work_page_dir(a, a.page)):
             validate_output_owner(REPO, page_dir)
+    # 只验 id 本身。「这一册有没有这门课」要等 assemble 切完才知道，而且首次
+    # 交付的新课本来就还不在 book.json 里——在这里拦，新课一门都交付不出来。
     for lesson in getattr(a, "lesson", None) or []:
-        validate_lesson_owner(_book_dir(a), lesson)
+        validate_lesson_identity(lesson)
     return a.fn(a)
 
 
