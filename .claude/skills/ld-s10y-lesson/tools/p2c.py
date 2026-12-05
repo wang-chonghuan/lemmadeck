@@ -763,6 +763,31 @@ def _copy_slice(src: Path, dst: Path, span: tuple[int, int] | None) -> None:
     dst.write_text(text, encoding="utf-8")
 
 
+def _profile_rules() -> list[str]:
+    """转写约定从 profile 读，不要在 brief 里硬写——各书的句点、标号体系不一样。"""
+    profile = json.loads(DEFAULT_PROFILE.read_text(encoding="utf-8"))
+    period = profile.get("sentence_period")
+    period_name = {".": "半角句点 `.`", "。": "全角句号 `。`"}.get(period, f"`{period}`")
+    markers = profile.get("enum_marker_sequence") or []
+    rows = [
+        "| 项 | 本书取值 |",
+        "|---|---|",
+        f"| 正文句末 | **{period_name}** —— 凭印象最容易写反的就是这一条 |",
+        f"| 其余中文标点 | {profile.get('cjk_punctuation')} |",
+        f"| 数字 / 拉丁字母 | {profile.get('digits')} / {profile.get('latin')} |",
+        f"| 数学区减号 | {profile.get('math_minus')} `-` |",
+        f"| 分式 / 上下标 | `{profile.get('fraction_macro')}` / {profile.get('script_style')}"
+        f"（`x^2`，不要 Unicode 上标） |",
+        f"| 小问标号 | {profile.get('enum_marker_script')}"
+        + (f" {' '.join(m + ')' for m in markers[:6])}" if markers else "")
+        + " |",
+        f"| 开区间 | {profile.get('interval_notation')} |",
+        "",
+    ]
+    rows += [f"- {note}" for note in profile.get("notes") or []]
+    return rows
+
+
 def cmd_brief(a) -> int:
     toc_path = _toc_path(a)
     if not toc_path.exists():
@@ -910,6 +935,8 @@ def cmd_brief(a) -> int:
         "@@REF_TABLE@@": "\n".join(ref_lines),
         "@@PAGE_TABLE@@": "\n".join(page_table),
         "@@FIGURE_FACTS@@": "\n".join(figure_facts),
+        "@@PROFILE_PATH@@": str(DEFAULT_PROFILE.relative_to(REPO)),
+        "@@PROFILE_RULES@@": "\n".join(_profile_rules()),
         "@@FINALIZE_CMDS@@": "\n".join(
             f"$P $S finalize --book {a.book} --page {r['page']}" for r in todo) or "# 本课没有待转写的页",
         "@@VECTORIZE_CMDS@@": "\n".join(
