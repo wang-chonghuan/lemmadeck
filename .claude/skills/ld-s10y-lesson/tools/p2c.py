@@ -692,6 +692,23 @@ def _page_is_accepted(a, page: int) -> bool:
     return not audit.get("errors") and int(audit.get("lines_md") or 0) > 0
 
 
+def _heading_is_card(card: dict, heading: str | None) -> bool:
+    """块流里的 h3 标题行是不是 TOC 上这张卡片。
+
+    标题行长这样：`27. 力`、`**60. 力和动量**`。卡片 id 末尾带 `-n27`，所以编号
+    对得上就够了；没有编号的卡片（提要、补充习题）退回比标题文字。
+    """
+    if not heading:
+        return False
+    text = heading.strip().strip("*").strip()
+    matched = re.match(r"(\d+)\s*[.．、]\s*(.*)", text)
+    number, title = (matched.group(1), matched.group(2).strip()) if matched else (None, text)
+    card_number = re.search(r"-n(\d+)$", str(card.get("id") or ""))
+    if number and card_number:
+        return number == card_number.group(1)
+    return bool(card.get("title")) and title == str(card["title"]).strip()
+
+
 def _gap_orphans(a) -> list[dict]:
     """本册里「接不上、而且跨着未转写页洞」的 cont 块。
 
@@ -903,14 +920,28 @@ def cmd_brief(a) -> int:
     # 本册跨页洞的孤儿块（STEMROBIN-201）。这些块重算时会落到别的课上，但 assemble
     # 的 --lesson 交付范围已经挡住了写入（STEMROBIN-202），所以只报不拦。
     orphans = _gap_orphans(a)
-    if orphans:
-        print(f"注意：本册有 {len(orphans)} 个跨页洞的孤儿 cont 块（STEMROBIN-201），"
-              "重算时会落到这些课上：", file=sys.stderr)
-        for o in orphans:
+    mine = [o for o in orphans if _heading_is_card(card, o["lands_in"])]
+    others = [o for o in orphans if o not in mine]
+    if others:
+        print(f"注意：本册有 {len(others)} 个跨页洞的孤儿 cont 块落在别的课上"
+              "（STEMROBIN-201）：", file=sys.stderr)
+        for o in others:
             print(f"  {o['ref']}  {o['kind']}  页 {o['from_page']} → {o['page']}"
                   f"  落进「{o['lands_in']}」", file=sys.stderr)
-        print("assemble 带 --lesson 跑就不会写到它们头上，BRIEF 里的命令已经带了。",
+        print("assemble 带 --lesson 跑不会写到它们头上，BRIEF 里的命令已经带了。",
               file=sys.stderr)
+    if mine:
+        # 交付范围保护的是别的课。落进本课的孤儿块会被正常写进交付物里，
+        # 挡不住——那就是把一段别处的课文塞进这一课，必须先把缺的页补上。
+        print(f"\n拒绝备料：有 {len(mine)} 个跨页洞的孤儿块会被算进本课：",
+              file=sys.stderr)
+        for o in mine:
+            print(f"  {o['ref']}  {o['kind']}  上块在页 {o['from_page']}，"
+                  f"本块在页 {o['page']}", file=sys.stderr)
+        print(f"本课是印刷页 {printed_first}–{printed_end}（物理页 {first}–{last}）。"
+              "这些块来自更后面的页，中间整段没转写，交付出去就是把别处的内容"
+              "写进本课。先把中间缺的页转写出来，或者改派别的课。", file=sys.stderr)
+        return 3
 
     out = Path(a.out) if a.out else Path(a.work) / "brief" / a.book / a.card
     from production import validate_output_owner

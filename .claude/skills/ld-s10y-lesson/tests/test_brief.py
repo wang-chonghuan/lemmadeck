@@ -142,5 +142,35 @@ class GapOrphanTests(unittest.TestCase):
         self.assertEqual(self._scan(stream), [])
 
 
+class HeadingIsCardTests(unittest.TestCase):
+    """落进本课的孤儿块挡不住，落进别的课的由 --lesson 挡（STEMROBIN-202）。
+
+    所以派活前必须分清这两种。实测 8p `phy8-c2-s1-n27`「力」：页 140 有个孤儿块，
+    上一块在页 122，中间 125–139 整段没转写，于是它被算进了「27. 力」——
+    而这门课只有物理页 122–124。交付出去就是把别处的课文写进本课。
+    """
+
+    def test_a_numbered_heading_matches_its_card(self):
+        card = {"id": "phy8-c2-s1-n27", "title": "力"}
+        self.assertTrue(p2c._heading_is_card(card, "27. 力"))
+
+    def test_a_bold_heading_still_matches(self):
+        card = {"id": "phy8-c2-s4-n60", "title": "力和动量"}
+        self.assertTrue(p2c._heading_is_card(card, "**60. 力和动量**"))
+
+    def test_a_different_lesson_with_an_overlapping_title_does_not_match(self):
+        """「力」是「电磁力」的子串——按文字包含去判会把两门课混成一门。"""
+        card = {"id": "phy8-c2-s1-n27", "title": "力"}
+        self.assertFalse(p2c._heading_is_card(card, "32. 电磁力"))
+
+    def test_an_unnumbered_card_falls_back_to_the_title(self):
+        card = {"id": "phy8-c3-summary", "title": "第三章　提要"}
+        self.assertTrue(p2c._heading_is_card(card, "**第三章　提要**"))
+        self.assertFalse(p2c._heading_is_card(card, "**第四章　提要**"))
+
+    def test_no_heading_matches_nothing(self):
+        self.assertFalse(p2c._heading_is_card({"id": "x-n1", "title": "甲"}, None))
+
+
 if __name__ == "__main__":
     unittest.main()
