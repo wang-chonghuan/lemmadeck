@@ -876,7 +876,9 @@ def run(
                   "里一页都还没转写", file=sys.stderr)
             return 2
         scope = {only}
-        print(f"[assemble] {only}: 只读 PDF 页 "
+        # 前缀不能是 `[assemble]`：那是最后一行完成标记，驱动靠它判断装订真的
+        # 跑完了。这行在最前面打，占用它等于让任何中途退出都报成「装订通过」。
+        print(f"[window] {only}: 只读 PDF 页 "
               + ", ".join(str(int(pj.parent.name)) for pj, _ in pages)
               + f"（窗口 {min(wanted)}–{max(wanted)}，共 {len(pages)} 页在盘上）")
     stream = load_stream(book, pages)

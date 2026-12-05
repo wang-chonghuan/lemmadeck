@@ -808,14 +808,28 @@ def _owns_error(
     return True
 
 
+def _assemble_completed(output: str, book: str) -> bool:
+    """装订真的跑完了吗。
+
+    `[assemble] <书>: N 页 → M 个小节` 是 `assemble.run` 最后一步才打印的那一行，
+    中途抛异常或提前退出时没有它。认的是**整行开头**，不是裸的 `[assemble]`
+    前缀——装订前面还会打别的进度行，谁要是也用上这个前缀，任何中途退出都会被
+    报成「装订通过」，而磁盘上根本没有这一课（实测：窄读的 `[assemble] <课>:
+    只读 PDF 页…` 一度就是这样，P2 报 ✓ 而 lesson 目录不存在）。
+    """
+    marker = f"[assemble] {book}:"
+    return any(line.startswith(marker) for line in output.splitlines())
+
+
 def _assemble_verdict(
     book_dir: Path, plan: dict, report: Report, completed: bool,
 ) -> None:
     """对账按**本次交付的那张卡**作用域。
 
-    `assemble` 是全书重算，它的退出码带着全书的既有失败——3m 的 `x1-承上页` 自
-    STEMROBIN-191 起就报「题号缺号 [17, 24..93]」。拿退出码当判据，这条路径在这本书上
-    永远是红的，而那条红和本次交付无关。所以判据取 book.json 的 audit。
+    窄读（`--only`）之后 `assemble` 的红基本就是本课自己的了，但退出码仍可能带着
+    别的东西，而且窗口边上那一页属于别的课。历史上更糟：全书重算时 3m 的
+    `x1-承上页` 自 STEMROBIN-191 起就报「题号缺号 [17, 24..93]」，拿退出码当判据
+    这本书永远是红的。所以判据取 book.json 的 audit，并只拦提到本卡的。
 
     但 `completed` 必须单独传进来：`book.json` 是 `assemble.run` 最后一步才写的，
     装订中途抛异常时磁盘上留着**上一次**的 audit。只看「文件存不存在」的话，
@@ -961,9 +975,8 @@ def phase_assemble(args, plan: dict, report: Report) -> bool:
         if label == "vectorize":
             report.failures += _tool_failures(result, label)
             continue
-        # `[assemble]` 是 assemble.run 最后一步才打印的完成标记；抛异常时没有它。
         output = result.stdout + result.stderr
-        if "[assemble]" in output:
+        if _assemble_completed(output, args.book):
             completed = True
         elif "Traceback" in output:
             report.failures.append(

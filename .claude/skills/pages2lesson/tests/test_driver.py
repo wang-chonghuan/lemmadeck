@@ -740,3 +740,37 @@ class ReportTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AssembleCompletionMarkerTest(unittest.TestCase):
+    """装订的完成标记要认整行，不能认裸前缀。
+
+    实测踩过：窄读加了一行 `[assemble] <课>: 只读 PDF 页 …`，打在最前面。它也以
+    `[assemble]` 开头，于是**任何**中途退出都被判成「装订跑完了」——那一次
+    `assemble` 明明打了「目录认领失败」并退出 2，P2 却报 ✓，磁盘上没有这一课的
+    lesson 目录，`book.json` 还停在上一课。靠下一步崩了才暴露。
+    """
+
+    DONE = "[assemble] 8p: 4 页 → 1 个小节, 3 道题, 2 张编号插图"
+
+    def test_the_final_line_means_done(self) -> None:
+        self.assertTrue(p2l._assemble_completed(self.DONE, "8p"))
+        self.assertTrue(p2l._assemble_completed(f"别的输出\n{self.DONE}\n", "8p"))
+
+    def test_a_progress_line_wearing_the_prefix_is_not_done(self) -> None:
+        """这正是踩过的那一次：窄读的进度行一度就长这样，打在最前面。"""
+        output = ("[assemble] phy8-c1-s2-n14: 只读 PDF 页 72, 73（窗口 71–75）\n"
+                  "ERROR: 窗口里切不出 phy8-c1-s2-n14——目录认领失败。\n")
+        self.assertFalse(p2l._assemble_completed(output, "8p"),
+                         "带 [assemble] 前缀的进度行被当成了完成标记")
+
+    def test_the_current_progress_line_is_not_done(self) -> None:
+        output = ("[window] phy8-c1-s2-n14: 只读 PDF 页 72, 73\n"
+                  "ERROR: 窗口里切不出 phy8-c1-s2-n14——目录认领失败。\n")
+        self.assertFalse(p2l._assemble_completed(output, "8p"))
+
+    def test_another_books_completion_is_not_done(self) -> None:
+        self.assertFalse(p2l._assemble_completed(self.DONE, "7a"))
+
+    def test_no_output_at_all_is_not_done(self) -> None:
+        self.assertFalse(p2l._assemble_completed("", "8p"))
