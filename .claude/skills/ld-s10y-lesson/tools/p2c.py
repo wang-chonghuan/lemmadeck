@@ -691,6 +691,54 @@ def _page_is_accepted(a, page: int) -> bool:
     return not audit.get("errors") and int(audit.get("lines_md") or 0) > 0
 
 
+def _gap_orphans(a) -> list[dict]:
+    """本册里「接不上、而且跨着未转写页洞」的 cont 块。
+
+    这种块 assemble 只记一条 warning，然后照样把它挂到前面那张还没收口的卡片上
+    —— 哪怕中间隔了几十页没转写的书（STEMROBIN-201）。后果是：随便交付本册哪一课，
+    `assemble` 重算整册时都会顺手改写另一门不相干的课。派活之前必须先说清楚。
+    """
+    import assemble as AS
+    import blocks as B
+    transparent = ("foot", "fig", "cap")
+    try:
+        stream = AS.load_stream(_book_dir(a))
+    except Exception:
+        return []
+    present = {b["page"] for b in stream}
+    out: list[dict] = []
+    kept: list[dict] = []
+    current = None
+    for b in stream:
+        if b["kind"] == "h3":
+            current = B.text_of(b)
+        prev = next((x for x in reversed(kept) if x["kind"] not in transparent), None)
+        if b["kind"] in transparent:
+            kept.append(dict(b))
+            continue
+        if b.get("cont"):
+            paired = (
+                prev is not None and prev.get("open")
+                and prev["kind"] == b["kind"]
+                and not (b["kind"] == "ex"
+                         and prev.get("label") not in (None, b.get("label")))
+            )
+            if paired:
+                prev["lines"] += b["lines"]
+                prev["open"] = b.get("open", False)
+                continue
+            prev_page = prev["page"] if prev else None
+            # 相邻页接不上只是标注错，内容本来就属于附近那一课；跨着没转写的页才是归错门
+            if prev_page is not None and any(
+                    page not in present for page in range(prev_page + 1, b["page"])):
+                out.append({"ref": b["ref"],
+                            "kind": b["kind"] + str(b.get("label") or ""),
+                            "from_page": prev_page, "page": b["page"],
+                            "lands_in": current})
+        kept.append(dict(b))
+    return out
+
+
 def _figure_window(a, first: int, last: int) -> str:
     """本课的图号应落在哪一段：前一张已登记图之后、后一张之前。"""
     before, after = [], []
@@ -788,6 +836,46 @@ def _profile_rules() -> list[str]:
     return rows
 
 
+def cmd_readiness(a) -> int:
+    """哪些册现在可以直接派出去批量跑，哪些得先处理 STEMROBIN-201。
+
+    判据只有一条硬的：本册有没有跨页洞的孤儿 cont 块。有，就意味着交付本册任何一课，
+    assemble 都会顺手改写另一门不相干的课；没有，这一册就可以无人值守地跑。
+    """
+    root = Path(a.root)
+    books = [a.book] if a.book else sorted(
+        d.name for d in root.iterdir() if (d / "pages").is_dir())
+    rows = []
+    for book in books:
+        probe = argparse.Namespace(**{**vars(a), "book": book})
+        try:
+            orphans = _gap_orphans(probe)
+        except Exception as error:                      # 单册坏了不该挡住整张表
+            rows.append((book, None, None, None, str(error)[:40]))
+            continue
+        bdir = root / book
+        pages = sum(1 for d in (bdir / "pages").glob("[0-9][0-9][0-9][0-9]")
+                    if (d / "audit.json").exists())
+        done = sum(1 for d in (bdir / "lessons").glob("*")
+                   if (d / "lesson.json").exists()) if (bdir / "lessons").is_dir() else 0
+        rows.append((book, len(orphans), pages, done, None))
+
+    width = max(len(r[0]) for r in rows) if rows else 4
+    print(f"{'册':<{width}}  {'跨洞孤儿':>8}  {'已转写页':>8}  {'已产课':>6}  判定")
+    ready = []
+    for book, orphans, pages, done, error in rows:
+        if error is not None:
+            print(f"{book:<{width}}  {'—':>8}  {'—':>8}  {'—':>6}  扫描失败：{error}")
+            continue
+        verdict = "可以批量跑" if orphans == 0 else f"先处理 {orphans} 个孤儿块（STEMROBIN-201）"
+        if orphans == 0:
+            ready.append(book)
+        print(f"{book:<{width}}  {orphans:>8}  {pages:>8}  {done:>6}  {verdict}")
+    print()
+    print(f"现在可以直接批量跑的册：{' '.join(ready) if ready else '（没有）'}")
+    return 0
+
+
 def cmd_brief(a) -> int:
     toc_path = _toc_path(a)
     if not toc_path.exists():
@@ -810,6 +898,20 @@ def cmd_brief(a) -> int:
     # 下一张卡片的起始印刷页同时是本课的最后一页（同一页上换课是常态）
     printed_end = printed_last if printed_last is not None else printed_first
     first, last = printed_first + offset, printed_end + offset
+
+    # 预检：本册有跨页洞的孤儿块时，交付这一课会顺手改写另一门不相干的课
+    orphans = _gap_orphans(a)
+    if orphans:
+        print(f"本册有 {len(orphans)} 个跨页洞的孤儿 cont 块（STEMROBIN-201）。"
+              "交付本课时 assemble 会重算整册，顺手改写它们落点上的课：",
+              file=sys.stderr)
+        for o in orphans:
+            print(f"  {o['ref']}  {o['kind']}  页 {o['from_page']} → {o['page']}"
+                  f"  落进「{o['lands_in']}」", file=sys.stderr)
+        if not a.allow_holes:
+            print("拒绝备料。先把这些块处理掉，或者确认要带着这些改写一起交付、"
+                  "加 --allow-holes 重跑。", file=sys.stderr)
+            return 3
 
     out = Path(a.out) if a.out else Path(a.work) / "brief" / a.book / a.card
     from production import validate_output_owner
@@ -1002,7 +1104,18 @@ def main() -> int:
     p.add_argument("--force", action="store_true", help="重新 prepare，不复用 .tmp")
     p.add_argument("--dry", action="store_true",
                    help="只看这一课要动哪些页，不在 artifacts 下建任何持久 page.md")
+    p.add_argument("--allow-holes", action="store_true",
+                   help="本册有跨页洞的孤儿块时照样备料（会连带改写别的课）")
     p.set_defaults(fn=cmd_brief)
+
+    p = sub.add_parser("readiness", help="哪些册现在可以直接批量跑")
+    p.add_argument("--book", default=None, help="只看一册；不给就扫全部")
+    p.add_argument("--root", default=str(DEFAULT_ROOT))
+    p.add_argument("--books", default=str(DEFAULT_BOOKS))
+    p.add_argument("--work", default=str(DEFAULT_WORK))
+    p.add_argument("--series", default=None)
+    p.add_argument("--pdf", default=None)
+    p.set_defaults(fn=cmd_readiness)
 
     p = sub.add_parser("finalize", help="吸附裁图 + 规范化 + 页级体检")
     common(p); p.set_defaults(fn=cmd_finalize)
@@ -1053,9 +1166,11 @@ def main() -> int:
     a = ap.parse_args()
     from production import validate_book, validate_lesson_owner, validate_output_owner, validate_workspace
     validate_workspace(REPO)
-    validate_book(REPO, a.book)
-    for root in (Path(a.root) / a.book, Path(a.work) / a.book):
-        validate_output_owner(REPO, root)
+    # readiness 不带 --book 时是扫全部册，没有单册可校验
+    if getattr(a, "book", None) is not None:
+        validate_book(REPO, a.book)
+        for root in (Path(a.root) / a.book, Path(a.work) / a.book):
+            validate_output_owner(REPO, root)
     if getattr(a, "page", None) is not None:
         for page_dir in (_page_dir(a, a.page), _work_page_dir(a, a.page)):
             validate_output_owner(REPO, page_dir)

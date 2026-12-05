@@ -91,5 +91,56 @@ class DryRunTests(unittest.TestCase):
                       "建持久 page.md 的那一步必须受 --dry 管住")
 
 
+class GapOrphanTests(unittest.TestCase):
+    """STEMROBIN-199 第二轮：派活之前要知道这一册会不会顺手改写别的课。
+
+    7a 实测有 5 个接不上的 `cont` 块，它们跨着没转写的页洞，assemble 只记 warning
+    就把它们挂到前面那张还没收口的卡片上（STEMROBIN-201）。相邻页接不上是另一回事
+    —— 那只是标注错，内容本来就属于附近那一课，不该跟着一起拦。
+    """
+
+    def _scan(self, stream):
+        import assemble as AS
+        real = AS.load_stream
+        AS.load_stream = lambda *args, **kwargs: stream
+        try:
+            return p2c._gap_orphans(argparse.Namespace(root="/x", book="7a"))
+        finally:
+            AS.load_stream = real
+
+    @staticmethod
+    def _block(page, index, kind, **extra):
+        return {"kind": kind, "lines": ["x"], "page": page,
+                "ref": f"p{page:04d}#{index}", **extra}
+
+    def test_a_cont_across_an_untranscribed_hole_is_reported(self):
+        stream = [
+            self._block(16, 1, "h3", lines=["3. 分母不同的分式的和"]),
+            self._block(16, 2, "p"),
+            self._block(33, 1, "ex", cont=True, label="82"),
+        ]
+        found = self._scan(stream)
+        self.assertEqual(len(found), 1, found)
+        self.assertEqual(found[0]["from_page"], 16)
+        self.assertEqual(found[0]["page"], 33)
+
+    def test_a_cont_on_the_very_next_page_is_not_reported(self):
+        """相邻页：页洞不存在，只是标注错，归属没错。"""
+        stream = [
+            self._block(20, 1, "h3", lines=["6. 分子的质量"]),
+            self._block(20, 2, "p"),
+            self._block(21, 1, "p", cont=True),
+        ]
+        self.assertEqual(self._scan(stream), [])
+
+    def test_a_cont_that_pairs_normally_is_not_reported(self):
+        stream = [
+            self._block(20, 1, "h3", lines=["标题"]),
+            self._block(20, 2, "p", open=True),
+            self._block(21, 1, "p", cont=True),
+        ]
+        self.assertEqual(self._scan(stream), [])
+
+
 if __name__ == "__main__":
     unittest.main()
