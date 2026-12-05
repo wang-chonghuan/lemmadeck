@@ -130,6 +130,16 @@ def _single_fraction_row(ink: np.ndarray, a: int, b: int, line_h: float) -> bool
     """Distinguish tall inline fractions from two full text rows."""
     band = ink[a:b + 1].copy()
     height = band.shape[0]
+    # 分子、分数线、分母是被分数线串起来的，彼此只隔几个像素；两行正文之间隔的
+    # 是真行距。带里出现四分之一行高的整行空白，它就是两行，不是一个分式行。
+    # （8p 印刷页 174 的「…叫做 / 重力.」中间空 15px = 0.31 行高，而实测的真分式
+    # 行里 11/12 根本没有整行空白。）
+    blank = ~band.any(axis=1)
+    if blank.any():
+        edges = np.flatnonzero(np.diff(np.concatenate(
+            ([0], blank.view(np.int8), [0]))))
+        if int((edges[1::2] - edges[::2]).max()) >= 0.25 * line_h:
+            return False
     rules = []
     components, _ = ndimage.label(band)
     for bounds in ndimage.find_objects(components):
