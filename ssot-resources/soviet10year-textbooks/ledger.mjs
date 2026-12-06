@@ -24,19 +24,66 @@ const HERE = path.dirname(fileURLToPath(import.meta.url))
 export const ARTIFACTS = path.join(HERE, 'artifacts')
 export const TOCS = path.join(HERE, 'toc')
 
-/** 目录里所有卡片的 id。层级与 assemble.toc_headings 一致。 */
-export function tocCardIds(toc) {
-  const ids = new Set()
+/** 目录里所有卡片：id → 它起于哪个印刷页。层级与 assemble.toc_headings 一致。 */
+export function tocCards(toc) {
+  const cards = new Map()
+  const put = (card) => {
+    if (typeof card?.id === 'string') cards.set(card.id, card.page ?? null)
+  }
   for (const content of toc.contents || []) {
-    if (content.kind !== 'chapter' && typeof content.id === 'string') ids.add(content.id)
+    if (content.kind !== 'chapter') put(content)
     for (const section of content.lessons || []) {
-      if (typeof section.id === 'string') ids.add(section.id)
-      for (const topic of section.topics || []) {
-        if (typeof topic.id === 'string') ids.add(topic.id)
-      }
+      put(section)
+      for (const topic of section.topics || []) put(topic)
     }
   }
-  return ids
+  return cards
+}
+
+export function tocCardIds(toc) {
+  return new Set(tocCards(toc).keys())
+}
+
+/** 一册已经转写出文本的印刷页。没有 `blocks` 的只是备了料，不算。 */
+export function transcribedPrintedPages(bookDir) {
+  const dir = path.join(bookDir, 'pages')
+  if (!existsSync(dir)) return new Set()
+  const done = new Set()
+  for (const name of readdirSync(dir)) {
+    const file = path.join(dir, name, 'page.json')
+    if (!existsSync(file)) continue
+    try {
+      const doc = JSON.parse(readFileSync(file, 'utf8'))
+      const printed = doc?.meta?.printed_page
+      if (Number.isInteger(printed) && doc.blocks?.length) done.add(printed)
+    } catch { /* 读不动就当没转写，别让整册算不出账 */ }
+  }
+  return done
+}
+
+/**
+ * 哪些课的正文页没抽全。
+ *
+ * 一课的正文页是「它起的那页，到下一张卡起的那页之前」。下一张卡起的那页是收口页，
+ * 两课共用，缺它只影响收口判断，不影响正文，所以不算截断。
+ *
+ * 这一类漂移是整本抽取时代留下的：`assemble` 把当时凑巧转写了的那几页拼成一课，
+ * 于是 `lesson.json` 看着齐全，正文却只有 1/5。实测 2026-12-06：已入库的 481 课里
+ * 14 课如此，盘上没入库的 36 课里 25 课如此（`7a/alg7-c1-ex` 正文 25 页只抽了 1 页）。
+ */
+export function truncatedLessons(cards, names, done) {
+  const starts = [...cards.values()].filter(Number.isInteger).sort((a, b) => a - b)
+  const out = []
+  for (const name of names) {
+    const start = cards.get(name)
+    if (!Number.isInteger(start)) continue
+    const next = starts.find((page) => page > start)
+    const body = next === undefined ? [start] : Array.from(
+      { length: next - start }, (_, i) => start + i)
+    const missing = body.filter((page) => !done.has(page))
+    if (missing.length) out.push({ id: name, body: body.length, missing })
+  }
+  return out
 }
 
 /** 一册盘上的产物：目录名 → 它自己报的 card_id（没有就是 null）。 */
@@ -77,15 +124,18 @@ export function auditBook(book, bookDir, dbIds, tocs = TOCS) {
   const disk = diskLessons(bookDir)
   const index = indexLessons(bookDir)
   const tocPath = path.join(tocs, book, 'zh.json')
-  const cards = existsSync(tocPath)
-    ? tocCardIds(JSON.parse(readFileSync(tocPath, 'utf8')))
-    : new Set()
+  const tocDoc = existsSync(tocPath) ? JSON.parse(readFileSync(tocPath, 'utf8')) : null
+  const cardPages = tocDoc ? tocCards(tocDoc) : new Map()
+  const cards = new Set(cardPages.keys())
   const names = new Set(disk.keys())
   const mine = new Set([...names, ...index, ...cards])
   const published = [...dbIds].filter((id) => mine.has(id))
+  const truncated = truncatedLessons(cardPages, names, transcribedPrintedPages(bookDir))
   return {
     book,
     cards: cards.size,
+    truncated,
+    truncatedPublished: truncated.filter((row) => dbIds.has(row.id)),
     disk: names.size,
     index: index.size,
     db: published.length,
@@ -105,8 +155,11 @@ export function auditAll(dbIds, artifacts = ARTIFACTS, tocs = TOCS) {
 
 export function drifted(rows) {
   return rows.filter((r) => r.noAddress.length || r.notIndexed.length
-    || r.notOnDisk.length || r.notOnDiskButInDb.length)
+    || r.notOnDisk.length || r.notOnDiskButInDb.length || r.truncatedPublished.length)
 }
+
+const dbMark = (book, row) =>
+  book.truncatedPublished.some((x) => x.id === row.id) ? '（已入库）' : ''
 
 export function format(rows) {
   const lines = ['册      目录  盘上  索引  库里   漂移']
@@ -119,6 +172,10 @@ export function format(rows) {
     if (r.notOnDisk.length) notes.push(`${r.notOnDisk.length} 索引指空`)
     if (r.notOnDiskButInDb.length) notes.push(`${r.notOnDiskButInDb.length} 库里有盘上无`)
     if (r.notPublished.length) notes.push(`${r.notPublished.length} 未入库`)
+    if (r.truncated.length) {
+      notes.push(`${r.truncated.length} 正文没抽全`
+        + (r.truncatedPublished.length ? `（其中 ${r.truncatedPublished.length} 已入库）` : ''))
+    }
     lines.push(`${r.book.padEnd(7)}${String(r.cards).padStart(4)}`
       + `${String(r.disk).padStart(6)}${String(r.index).padStart(6)}`
       + `${String(r.db).padStart(6)}   ${notes.join('、') || '—'}`)
@@ -134,6 +191,11 @@ export function format(rows) {
       ['库里有、盘上没有', r.notOnDiskButInDb],
     ]) {
       if (ids.length) lines.push(`  ${r.book} ${label}: ${ids.join('、')}`)
+    }
+    for (const row of r.truncated) {
+      lines.push(`  ${r.book} 正文没抽全${dbMark(r, row)}: ${row.id}`
+        + ` —— 正文 ${row.body} 印刷页，缺 ${row.missing.length}`
+        + `（${row.missing.slice(0, 6).join('、')}${row.missing.length > 6 ? '…' : ''}）`)
     }
   }
   return lines.join('\n')

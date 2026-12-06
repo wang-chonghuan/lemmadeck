@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { auditBook as rawAuditBook, diskLessons, indexLessons, tocCardIds, drifted, format } from './ledger.mjs'
+import { auditBook as rawAuditBook, diskLessons, indexLessons, tocCardIds, tocCards,
+  truncatedLessons, transcribedPrintedPages, drifted, format } from './ledger.mjs'
 
 // 真目录不参与单元测试：给一个空的 toc 根，账目只由盘、索引、库三方决定。
 const EMPTY_TOCS = mkdtempSync(path.join(tmpdir(), 'ledger-toc-'))
@@ -88,4 +89,57 @@ test('读不动的 lesson.json 当作没有地址，不要让整册算不出账'
   writeFileSync(path.join(dir, 'lessons', 'broken', 'lesson.json'), '{ 这不是 JSON')
   assert.deepEqual([...diskLessons(dir)], [['broken', null]])
   assert.deepEqual([...indexLessons(dir)], [])
+})
+
+
+test('正文页没抽全的课要被认出来，收口页不算', () => {
+  // n10 起于印刷页 43，下一张卡起于 46 —— 正文是 43/44/45，46 是两课共用的收口页。
+  const cards = new Map([['n10', 43], ['n11', 46]])
+  assert.deepEqual(
+    truncatedLessons(cards, ['n10'], new Set([43, 44, 45])), [],
+    '缺收口页不算截断')
+  assert.deepEqual(
+    truncatedLessons(cards, ['n10'], new Set([43])),
+    [{ id: 'n10', body: 3, missing: [44, 45] }])
+})
+
+test('最后一张卡只认它自己起的那页', () => {
+  const cards = new Map([['n1', 10], ['last', 20]])
+  assert.deepEqual(truncatedLessons(cards, ['last'], new Set([20])), [])
+  assert.deepEqual(truncatedLessons(cards, ['last'], new Set()),
+    [{ id: 'last', body: 1, missing: [20] }])
+})
+
+test('目录里没有页码的卡片不参与截断判断', () => {
+  const cards = new Map([['x', null]])
+  assert.deepEqual(truncatedLessons(cards, ['x'], new Set()), [])
+})
+
+test('备了料但没写出文本的页不算已转写', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'ledger-pages-'))
+  for (const [name, doc] of [
+    ['0049', { meta: { printed_page: 43 }, blocks: [{ kind: 'p' }] }],
+    ['0050', { meta: { printed_page: 44 }, blocks: [] }],
+    ['0051', { meta: {}, blocks: [{ kind: 'p' }] }],
+  ]) {
+    mkdirSync(path.join(dir, 'pages', name), { recursive: true })
+    writeFileSync(path.join(dir, 'pages', name, 'page.json'), JSON.stringify(doc))
+  }
+  assert.deepEqual([...transcribedPrintedPages(dir)], [43])
+})
+
+test('已入库却是截断内容才算漂移，没入库的只是进度', () => {
+  const dir = book({ disk: { n10: 'n10' }, index: ['n10'] })
+  const rows = [rawAuditBook('7a', dir, new Set(['n10']), EMPTY_TOCS)]
+  assert.deepEqual(rows[0].truncated, [], '空目录算不出正文范围')
+  assert.deepEqual(drifted(rows), [])
+})
+
+test('目录三层的页码都取得到', () => {
+  const cards = tocCards({ contents: [
+    { kind: 'chapter', lessons: [{ id: 's1', page: 5, topics: [{ id: 't1', page: 6 }] }] },
+    { kind: 'appendix', id: 'app', page: 99 },
+  ] })
+  assert.deepEqual([...cards], [['s1', 5], ['t1', 6], ['app', 99]])
+  assert.deepEqual([...tocCardIds({ contents: [{ kind: 'appendix', id: 'app' }] })], ['app'])
 })
