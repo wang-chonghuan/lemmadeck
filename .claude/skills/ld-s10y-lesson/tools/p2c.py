@@ -508,6 +508,12 @@ def cmd_assemble(a) -> int:
                         max_pages=a.max_pages or assemble.PAGE_WINDOW_MAX)
 
 
+def cmd_bookctx(a) -> int:
+    """生成一册的公共上下文。brief 指向它，单元就不用去翻别的课找先例。"""
+    import bookctx
+    return bookctx.main(["--book", a.book])
+
+
 def cmd_window(a) -> int:
     """这一课要读哪几页。prepare/finalize 照这个清单跑，不多读一页。"""
     import assemble
@@ -1184,6 +1190,12 @@ def main() -> int:
     p.add_argument("--max-pages", type=int, default=None,
                    help="--only 的页数上限（默认 20）；章末习题集这类真的更长，核对后加大")
     p.set_defaults(fn=cmd_assemble)
+
+    p = sub.add_parser("bookctx", help="生成一册的公共上下文 context.md（供 brief 引用）")
+    # 全册一次生成走 `tools/bookctx.py --book all`：p2c 的 validate_book 只认
+    # manifest 里的单册代号，`all` 到不了这里。
+    p.add_argument("--book", required=True, help="书册代号")
+    p.set_defaults(fn=cmd_bookctx)
 
     p = sub.add_parser("window", help="这一课要读哪几页（本课的页 + 上一页 + 下一页）")
     common(p, page=False)

@@ -290,3 +290,88 @@ class LessonWindowTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def write_nested_toc(path: Path) -> Path:
+    """两层目录：`contents` 是编，它的 `lessons` 是「第N章」，`topics` 才是课。"""
+    path.write_text(json.dumps({
+        "book": "sample",
+        "contents": [
+            {"kind": "chapter", "id": "part1", "title": "第一编　热现象", "lessons": [
+                {"id": "part1-ch1", "title": "第一章　分子运动论", "page": 1, "topics": [
+                    {"id": "n1", "printedNumber": 1, "page": 1, "title": "甲"},
+                    {"id": "n2", "printedNumber": 2, "page": 2, "title": "乙"},
+                ]},
+                # 没有带编号的 topic，所以这一层自己就是一张卡
+                {"id": "part1-ex", "title": "练习", "page": 3},
+            ]},
+            {"kind": "appendix", "id": "appendix", "title": "附录", "page": 4},
+        ],
+    }, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+class TocHeadingsTest(unittest.TestCase):
+    """STEMROBIN-211：章节名从目录的层级取，不从读到的页里取。
+
+    窄读的窗口只有本课那两三页，章标题印在几十页之前，所以窗口里看不到它。
+    以前的回退只认「这张卡以前交付过的 lesson.json」——一课第一次交付时它是空的，
+    于是 `chapter`/`section` 空着进库，发布器拼出来的 `concept` 也是空的
+    （实测 `sr_lessons` 496 行里 113 行如此）。层级是书的事实，和读了哪几页无关。
+    """
+
+    def setUp(self) -> None:
+        self._temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._temp.cleanup)
+        self.root = Path(self._temp.name)
+        self.toc = json.loads(
+            write_nested_toc(self.root / "toc.json").read_text(encoding="utf-8"))
+
+    def test_a_topic_takes_the_part_as_chapter_and_the_printed_chapter_as_section(self):
+        # 库里 chapter 与 section 都有值的课全是这个形状（实测 9p）：浅的那层进
+        # chapter，原书印的「第N章」进 section。
+        self.assertEqual(
+            assemble.toc_headings(self.toc)["n1"],
+            ("第一编　热现象", "第一章　分子运动论"),
+        )
+
+    def test_a_card_that_is_itself_the_chapter_level_gets_no_section(self):
+        # 它的标题已经是课名了，再抄进 section 只是重复。
+        self.assertEqual(
+            assemble.toc_headings(self.toc)["part1-ex"], ("第一编　热现象", None))
+
+    def test_a_whole_book_appendix_has_neither(self):
+        self.assertEqual(assemble.toc_headings(self.toc)["appendix"], (None, None))
+
+    def test_the_toc_beats_a_stale_lesson_on_disk(self):
+        book = self.root / "sample"
+        lesson = book / "lessons" / "n1" / "lesson.json"
+        lesson.parent.mkdir(parents=True, exist_ok=True)
+        lesson.write_text(json.dumps(
+            {"chapter": "上次抽到的章", "section": None}), encoding="utf-8")
+        self.assertEqual(
+            assemble.inherited_headings(book, "n1", self.toc),
+            ("第一编　热现象", "第一章　分子运动论"),
+        )
+
+    def test_without_a_toc_it_still_falls_back_to_disk(self):
+        book = self.root / "sample"
+        lesson = book / "lessons" / "n1" / "lesson.json"
+        lesson.parent.mkdir(parents=True, exist_ok=True)
+        lesson.write_text(json.dumps(
+            {"chapter": "盘上的章", "section": "盘上的节"}), encoding="utf-8")
+        self.assertEqual(
+            assemble.inherited_headings(book, "n1"), ("盘上的章", "盘上的节"))
+
+    def test_an_empty_lesson_on_disk_does_not_shadow_the_index(self):
+        # 回退链的顺序：目录 → 盘上的课 → 索引。盘上那份课全空时不能就此收手，
+        # 否则索引里那一行（以前整本读时算出来的）就被一个空值挡住了。
+        book = self.root / "sample"
+        lesson = book / "lessons" / "n1" / "lesson.json"
+        lesson.parent.mkdir(parents=True, exist_ok=True)
+        lesson.write_text(json.dumps({"chapter": None, "section": None}), encoding="utf-8")
+        (book / "book.json").write_text(json.dumps(
+            {"lessons": [{"card_id": "n1", "chapter": "索引的章", "section": "索引的节"}]},
+            ensure_ascii=False), encoding="utf-8")
+        self.assertEqual(
+            assemble.inherited_headings(book, "n1"), ("索引的章", "索引的节"))

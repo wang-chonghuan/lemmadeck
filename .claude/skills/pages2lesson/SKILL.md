@@ -39,6 +39,27 @@ $P $L run --book 3m --lesson math3-c1-ex5
 全新子代理只看到自己那份 brief 和自己那张图，做完把文件写在磁盘上、
 把两行结论还回来。页面图不进主会话，brief 也不进。
 
+## 第一条半：brief 给内容，不给指针
+
+单元是全新子代理：**brief 里没有的东西，它就出门找**。实测 `phy8-c2-s3-n48` 的
+`edition` 单元 35 次 Bash 大半是 `grep -rl historical_entities` 全仓库、翻兄弟课
+`n43`/`n51`、翻 `4m` 找先例。而每多一次调用，它那份上下文就被原样重读一遍——
+那一跑 cacheRead 占 96.4%，output 只占 0.57%，付的几乎全是重读。
+
+所以 brief 里现在直接写着（STEMROBIN-211）：
+
+- profile 的 `forbidden_terms` / `forbidden_person_names` **全文抄进去**，不给路径
+- `historical_entities`、`numeric_changes`、`section_breaks` 三个申报字段各配一份
+  **实例 JSON**，取自已发布的真课，照抄形状即可
+- 页级的**字符白名单**和脚注标记写法（圈码 `①` 被拒，写 `$^{1}$`）
+- 本课在目录里的章/节，和一句「一册的其余事实在 `artifacts/<book>/context.md`」
+
+纪律里多了一条：**不要去翻别的课的产物找先例**。别的课是上一次抽取的结果，不是规则，
+而且可能是错的。
+
+册级公共上下文由 `p2c.py bookctx --book <册>` 生成（见 `ld-s10y-lesson` 的 cap0b），
+是持久文件，入库；新开一册先生成它。
+
 ## 第二条：单元不自检，校验归驱动
 
 **每份 brief 都写着「写完就回报，不要跑校验器、不要改到绿为止」。** 这不是省事，

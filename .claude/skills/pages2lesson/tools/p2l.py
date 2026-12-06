@@ -246,6 +246,12 @@ COMMON_DISCIPLINE = """\
 - 只写本 brief 指定的文件。不要动别的课、不要动 `.intentfold/charter/`、
   不要改 lockfile、不要 git commit、不要切分支。
 - 本 brief 是自包含的。需要更深的规则时才去读它点明的那个文件，不要整篇读 SKILL.md。
+- 一册的事实（印刷页偏移、章节层级、题号约定）在
+  `ssot-resources/soviet10year-textbooks/artifacts/{book}/context.md`，要用就读这一个文件。
+- **不要去翻别的课的产物找先例**，也不要 `grep` 整个仓库找某个字段别人怎么填的。
+  规则在本 brief 和它点明的文件里；别的课是上一次抽取的结果，不是规则，而且可能是错的。
+  实测这一项最烧钱：`phy8-c2-s3-n48` 的 `edition` 单元 35 次 Bash 大半在考古，
+  而每多一次调用，你这一份上下文就被原样重读一遍（那一跑 cacheRead 占 96.4%）。
 - **写完就回报。除了本 brief 明确让你跑的那几条生成命令，什么都不要跑**——
   不要跑校验器、不要自检、不要「改到绿为止」。校验是**驱动**的事：它会把校验器报出的
   全部不通过项写进一份新 brief，交给一个全新子代理去改。
@@ -282,7 +288,7 @@ def _write_brief(
         )
     path.write_text(
         head + body.rstrip() + "\n\n"
-        + COMMON_DISCIPLINE.format(repo=REPO) + "\n",
+        + COMMON_DISCIPLINE.format(repo=REPO, book=book) + "\n",
         encoding="utf-8",
     )
     return path
@@ -316,6 +322,24 @@ def _toc_path(book: str) -> Path:
     candidates = sorted((TOCS / book).glob("*.json")) if (TOCS / book).is_dir() else []
     preferred = [path for path in candidates if path.stem == "zh"]
     return (preferred or candidates or [TOCS / book / "zh.json"])[0]
+
+
+def _toc_chapter_section(book: str, card: str) -> tuple[str | None, str | None]:
+    """本课在目录里的章/节。层级是书的事实，窗口里看不见章标题也算得出。"""
+    sys.path.insert(0, str(LESSON_SKILL / "tools"))
+    try:
+        import assemble
+    except ImportError:
+        return None, None
+    try:
+        toc = json.loads(_toc_path(book).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None, None
+    chapter, section = assemble.toc_headings(toc).get(card, (None, None))
+    return (
+        (chapter or "").replace("\u3000", " ").strip() or None,
+        (section or "").replace("\u3000", " ").strip() or None,
+    )
 
 
 def _printed_offset(book_dir: Path) -> int | None:
@@ -545,6 +569,21 @@ PAGE_BLOCK_RULES = """\
 - 含中文的集合 `{俄语、数学}`、含全角标点的数组写成普通文本，不要塞进 `$...$`
 - 苏联教材用法式区间记号 `]a, b[`，照抄，禁止改成 `(a, b)`
 - 页边、书脊或邻页透出的重复字迹是扫描串页，不是本页内容；对照相邻页确认后不写入块
+
+## 字符白名单（不写明就一定会撞）
+
+能用的只有这些区段：ASCII、Latin-1 补充（`°±×÷`）、希腊、西里尔、通用标点、
+字母式符号、箭头、数学运算符（含补充）、CJK 标点、CJK 汉字、全角形式。
+**别的码点一概被拒**，`finalize` 报成「白名单外字符 N 处」。
+
+最常撞的一类是**带圈、带括号的装饰字形**：`①②③`(U+2460…)、`⑴`、`㈠`、`⒈`、`❶`。
+原书的脚注标记、题目角标常印成这个样子。
+
+- 脚注标记写成 LaTeX 上标：`$^{1}$`、`$^{2}$`——不要写 `①`，也不要写 `(1)`
+- 带圈数字当作数据的（表格里的编号列）也一样走 `$^{n}$` 或普通数字
+- `✓✗★→`（装饰性的那种）、emoji、私用区字形都不要写
+
+实测 `phy8-c2-s3-n48` 的 `page-0193` 就因为两个 `①` 被打回，多付了一个子代理。
 
 规则不够用时再读 `.claude/skills/ld-s10y-lesson/SKILL.md` 的 `## cap1` 一节；
 不要整篇读它（32KB）。
@@ -1044,8 +1083,24 @@ def _edition_brief_body(args, plan: dict, paths: dict) -> str:
         exercises_template.read_text(encoding="utf-8")
     ) if exercises_template.is_file() else None
     exercise_count = len((document or {}).get("exercises", []))
+    # profile 的禁词表直接抄进 brief。给路径会让单元先 cat 一次 profile，而这几行
+    # 本来就短；改 profile 时 brief 下次生成就跟着变，不会抄旧。
+    profile_doc = _json_or_none(profile.read_text(encoding="utf-8")) if profile.is_file() else {}
+    forbidden_terms = "、".join((profile_doc or {}).get("forbidden_terms", [])) or "（profile 没列）"
+    forbidden_names = "、".join(
+        (profile_doc or {}).get("forbidden_person_names", [])) or "（profile 没列）"
+    chapter, section = _toc_chapter_section(args.book, plan["card"])
+    place = (
+        f"本课在 **{chapter}** / **{section}**。"
+        if chapter and section else
+        f"本课在 **{chapter or section}**。" if (chapter or section) else
+        "目录里查不到本课的章节层级。"
+    )
     return f"""\
 把 `{plan['card']}`（{plan.get('title')}）的课文与题改写成 **{args.edition}** 版。
+
+{place}一册的其余事实在
+`ssot-resources/soviet10year-textbooks/artifacts/{args.book}/context.md`。
 
 ## 只改这两个模板
 
@@ -1064,17 +1119,16 @@ def _edition_brief_body(args, plan: dict, paths: dict) -> str:
 - 只改文化语境，不改知识点、不改未登记的公式
 - 虚构人物换成常见现代英文姓名，同一映射在题面、图像上下文、答案里保持一致
 - 小问标号从西里尔 `а) б) в)` 改成拉丁 `a) b) c)`
-- 发布文本里不能再出现西里尔字母，也不能有 profile 的禁词
-  （`{_rel(profile)}` 的 `forbidden_terms`，先读它一眼——卢布/戈比/少先队这类都在里面）
+- 发布文本里不能再出现西里尔字母，也不能有这些禁词（`{_rel(profile)}` 的全文，不用再去读）：
+  - `forbidden_terms`：{forbidden_terms}
+  - `forbidden_person_names`：{forbidden_names}
 - 原书用于科学史教学的真实人物、地点、国家、机构**保留身份**，并在该项的
   `historical_entities` 里逐项声明 `term` 与来源绑定的 `reason`
 - 非公式数字确需更新时，逐项写入 `numeric_changes`，并在 `changes` 里包含
   `context-number`；来源页 `errata` 已被带进模板，只填 `corrected` 并把该块
   `changes` 标成 `math-correction`
-- 排版不用你管：`adapt-finalize` 会确定性分行组段。概念切换的横线这样取：
-  `node .claude/skills/ld-s10y-lesson/tools/prose_flow.mjs {lesson_template}`
-  照它输出的相邻段落 `{{before, after}}` 对象填 `section_breaks`，
-  **禁止按块或换行手算整数**
+- 排版不用你管：`adapt-finalize` 会确定性分行组段。概念切换的横线填
+  `section_breaks`，形状和取法见下面那一节，**禁止按块或换行手算整数**
 
 ## 写完就回报，不要跑校验
 
@@ -1086,7 +1140,45 @@ def _edition_brief_body(args, plan: dict, paths: dict) -> str:
 
 它校验的是 `.tmp` 里那两个模板，不是持久文件。改对地方就行。
 
-完整字段表在 `.claude/skills/ld-s10y-lesson/references/edition-text-contract.md`。
+## 三个申报字段长什么样（照抄形状，别去别的课里找先例）
+
+`historical_entities` —— 保留原书真实人物/国家/机构的身份时逐项声明。
+`reason` 必须绑到来源块（`pNNNN#N`）：
+
+```json
+"changes": ["wording"],
+"historical_entities": [
+  {{"term": "Ohm", "source_term": "欧姆",
+    "reason": "p0218#4 attributes the metal-conductor volt-ampere relation to Ohm, not a fictional person."}}
+]
+```
+
+`numeric_changes` —— 非公式数字确需更新时，`changes` 同时要含 `context-number`。
+`reason` 要给第一手出处，不是「常识」：
+
+```json
+"changes": ["wording", "context-number"],
+"numeric_changes": [
+  {{"from": "1787", "to": "1789",
+    "reason": "SCI90-01: correct the source's historical birth year using Deutsches Museum's first-party Nachlass Georg Simon Ohm (1789-1854), collection NL 267, https://digital.deutsches-museum.de/item/NL-267."}}
+]
+```
+
+`section_breaks` —— **不要手算整数**。跑
+`node .claude/skills/ld-s10y-lesson/tools/prose_flow.mjs {lesson_template}`，
+照它输出的相邻段落对象填：
+
+```json
+"section_breaks": [
+  {{"index": 2, "before": "……上一段的全文", "after": "……下一段的全文"}}
+]
+```
+
+来源页 `errata` 已由 `adapt-prepare` 带进模板（`id`/`target`/`source`/`original` 都填好了），
+你只填 `corrected`，并把那一块的 `changes` 标成 `math-correction`。
+
+字段还是不够用再读
+`.claude/skills/ld-s10y-lesson/references/edition-text-contract.md`——上面这些覆盖了绝大多数课。
 """
 
 

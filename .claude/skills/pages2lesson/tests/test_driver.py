@@ -774,3 +774,63 @@ class AssembleCompletionMarkerTest(unittest.TestCase):
 
     def test_no_output_at_all_is_not_done(self) -> None:
         self.assertFalse(p2l._assemble_completed("", "8p"))
+
+
+class BriefIsSelfContainedTest(unittest.TestCase):
+    """STEMROBIN-211：brief 给内容，不给指针。
+
+    单元是全新子代理：brief 里没有的东西，它就出门找。实测
+    `phy8-c2-s3-n48` 的 `edition` 单元 35 次 Bash 大半是 `grep -rl
+    historical_entities` 全仓库、翻兄弟课 `n43`/`n51`、翻 `4m` 找先例；而每多一次
+    调用，它那份上下文就被原样重读一遍（那一跑 cacheRead 占 96.4%，output 0.57%）。
+    """
+
+    def _edition_brief(self) -> str:
+        args = Namespace(book="8p", edition="modern-us-neutral")
+        plan = {"card": "phy8-c2-s3-n48", "title": "行星的运动",
+                "pdf_pages": [193, 194], "printed_offset": -12}
+        return p2l._edition_brief_body(args, plan, p2l._edition_paths(args, plan))
+
+    def test_the_forbidden_terms_are_spelled_out_not_pointed_at(self):
+        brief = self._edition_brief()
+        self.assertIn("卢布", brief)
+        self.assertIn("阿廖沙", brief)
+        # 指针留着可以，但不能是「先读它一眼」那种必须先 cat 一次的写法
+        self.assertNotIn("先读它一眼", brief)
+
+    def test_the_declaration_fields_come_with_a_worked_example(self):
+        brief = self._edition_brief()
+        for field in ("historical_entities", "numeric_changes", "section_breaks"):
+            self.assertIn(field, brief)
+        self.assertIn('"source_term"', brief)
+        self.assertIn('"from": "1787"', brief)
+
+    def test_the_example_json_has_no_doubled_braces(self):
+        # brief 的 body 是 f-string，JSON 实例里的花括号必须在源码里加倍；
+        # 漏了会 IndexError，多了会把 `{{` 原样发给单元。两边都只能靠这条看出来。
+        brief = self._edition_brief()
+        self.assertNotIn("{{", brief)
+        self.assertNotIn("}}", brief)
+
+    def test_the_lessons_place_in_the_book_is_in_the_brief(self):
+        # 窄读的窗口里看不到章标题，但层级是目录给的，算得出来。
+        self.assertIn("第六章", self._edition_brief())
+
+    def test_the_page_brief_spells_out_the_charset_whitelist(self):
+        # 这一课唯一的返工：`白名单外字符 ①(U+2460)`，多付一个子代理。规则里
+        # 一个字都没提过白名单，也没说脚注标记该怎么写。
+        rules = p2l.PAGE_BLOCK_RULES
+        self.assertIn("①", rules)
+        self.assertIn("$^{1}$", rules)
+        self.assertNotIn("{{", rules)
+
+    def test_the_discipline_block_points_at_the_book_context(self):
+        text = p2l.COMMON_DISCIPLINE.format(repo="/repo", book="8p")
+        self.assertIn("artifacts/8p/context.md", text)
+        self.assertIn("不要去翻别的课的产物找先例", text)
+
+    def test_the_discipline_block_still_needs_the_book(self):
+        # `{book}` 是后加的占位符。漏传会 KeyError，而 brief 是在 gate 停下来的那一刻
+        # 才写的——炸在那里等于整课白跑。
+        with self.assertRaises(KeyError):
+            p2l.COMMON_DISCIPLINE.format(repo="/repo")

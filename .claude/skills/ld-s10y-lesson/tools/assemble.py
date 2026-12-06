@@ -831,12 +831,57 @@ def lesson_window(book: Path, card_id: str, toc_path: Path,
     return window
 
 
-def inherited_headings(book: Path, card_id: str) -> tuple[str | None, str | None]:
-    """窗口外的 h1/h2 看不见。章、节的名字先认盘上已有的课，再认索引。"""
+def toc_headings(toc: dict) -> dict[str, tuple[str | None, str | None]]:
+    """卡片 id → (chapter, section)，照目录的层级算。
+
+    目录的层级就是原书印的层级：`contents` 是「编／部分」，它的 `lessons` 是
+    「第N章」，`topics` 是教学条目。所以 chapter 取浅的那层、section 取深的那层
+    （实测 9p `chapter='第一编 热现象 分子物理学'` / `section='第一章…'`，
+    库里 chapter 与 section 都有值的课全是这个形状）。
+
+    只有层级是书本身的事实，和读了哪几页无关；窗口里看不见章标题也照样算得出。
+    """
+    headings: dict[str, tuple[str | None, str | None]] = {}
+
+    def put(card: dict, chapter: str | None, section: str | None) -> None:
+        if isinstance(card.get("id"), str):
+            headings[card["id"]] = (chapter, section)
+
+    for content in toc.get("contents", []):
+        outer = content.get("title")
+        if content.get("kind") != "chapter":
+            # 不挂在任何「编」下面的整册附件（附录、符号表、总复习）自己就是一层。
+            put(content, None, None)
+        for section in content.get("lessons", []):
+            inner = section.get("title")
+            # 这一层本身就是一张卡时（原书没给它编号的教学条目，`_toc_cards` 会把它
+            # 当课收走），它的标题已经是课名了，再抄进 `section` 只是重复。所以只给
+            # chapter——实测 6p 这类课 54 门里 48 门就是 chapter 有值、section 空。
+            put(section, outer, None)
+            for topic in section.get("topics") or []:
+                put(topic, outer, inner)
+    return headings
+
+
+def inherited_headings(
+    book: Path, card_id: str, toc: dict | None = None,
+) -> tuple[str | None, str | None]:
+    """窗口外的 h1/h2 看不见，章节名另外取。
+
+    先认目录：层级是书的事实，一课读哪几页都不改变它，所以这是唯一对新课也成立的
+    来源。盘上已有的课和索引只当回退——它们记的是**上次**抽到了什么，一课第一次
+    交付时两个都是空的，于是 `concept`（发布器把 chapter·section 拼出来的）就空着
+    进了生产库：库里 496 行有 113 行是这么来的。
+    """
+    if toc is not None:
+        chapter, section = toc_headings(toc).get(card_id, (None, None))
+        if chapter or section:
+            return chapter, section
     existing = book / "lessons" / card_id / "lesson.json"
     if existing.is_file():
         doc = json.loads(existing.read_text(encoding="utf-8"))
-        return doc.get("chapter"), doc.get("section")
+        if doc.get("chapter") or doc.get("section"):
+            return doc.get("chapter"), doc.get("section")
     index_path = book / "book.json"
     if index_path.is_file():
         for row in json.loads(index_path.read_text(encoding="utf-8")).get("lessons", []):
@@ -890,9 +935,10 @@ def run(
     lessons = cut_lessons(merged)
     toc_warnings: list[str] = []
     if only:
-        # 窗口外的 h1/h2 看不见，章节名从盘上继承。认领卡片 id 必须在筛掉邻课之前
-        # 做：id 是课的地址，不认领就写不出课。
-        chapter, section = inherited_headings(book, only)
+        # 窗口外的 h1/h2 看不见，章节名从目录的层级取（STEMROBIN-211）。认领卡片 id
+        # 必须在筛掉邻课之前做：id 是课的地址，不认领就写不出课。
+        chapter, section = inherited_headings(
+            book, only, json.loads(toc.read_text(encoding="utf-8")) if toc else None)
         for l in lessons:
             l["chapter"] = l["chapter"] or chapter
             l["section"] = l["section"] or section
