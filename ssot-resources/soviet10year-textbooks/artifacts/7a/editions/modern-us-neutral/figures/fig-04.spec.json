@@ -42,12 +42,26 @@
       },
       {
         "id": "inv-axes",
-        "description": "原图画出横轴和纵轴，轴端带箭头并注字母 x 与 y；x 轴下方印着 -6、-4、-2、0、2、4、6，y 轴左侧印着 8、6、4、2，右侧印着 -2、-4、-6，两轴上另有未标数字的单位短刻度。现代版保留同样的刻度与数字，把轴端箭头改画成平直轴线、字母另作文字标注（现代化改动）。",
+        "description": "原图画出横轴和纵轴，轴端带箭头并注字母 x 与 y；x 轴下方印着 -6、-4、-2、0、2、4、6，y 轴左侧印着 8、6、4、2，右侧印着 -2、-4、-6，两轴上另有未标数字的单位短刻度。在扫描件上实测（两轴交点 (317.0,317.4) px、格距 29.34 px）：x 轴那排数字的字心都压在自己那条竖线上、落在轴线下方约 0.6 格（字心像素行约 334），只有 '0' 另外左移约 0.4 格让开纵轴；y 轴的 8、6、4 字心在轴线左侧约 0.6 格，-2、-4、-6 字心在右侧约 0.9 格。现代版保留同样的刻度与数字：刻度留在 axis 对象上只画短线，七个 x 数字与七个 y 数字改为按上述实测位置摆放的 text 物件并锁死 CENTER，使字心正对自己的刻度而不被标签避让推离（现代化改动：轴端箭头改画成平直轴线，字母 x、y 另作文字标注，与数字同高）。x 轴数字整排取 0.88 格深，是为了让 -2 的字框避开经过 (-2,0) 的直线 y=x+2 后七个数字仍齐高。",
         "objects": [
           "axis-x",
           "axis-y",
           "label-axis-x",
-          "label-axis-y"
+          "label-axis-y",
+          "num-x-neg6",
+          "num-x-neg4",
+          "num-x-neg2",
+          "num-x-zero",
+          "num-x-pos2",
+          "num-x-pos4",
+          "num-x-pos6",
+          "num-y-pos8",
+          "num-y-pos6",
+          "num-y-pos4",
+          "num-y-pos2",
+          "num-y-neg2",
+          "num-y-neg4",
+          "num-y-neg6"
         ],
         "assertions": []
       },
@@ -68,7 +82,7 @@
       },
       {
         "id": "inv-intersections",
-        "description": "原图把双曲线与直线的两个交点标成字母 B（第三象限，字母在交点左下方）和 C（第一象限，字母在交点右侧），只写字母、不印坐标数值。",
+        "description": "原图把双曲线与直线的两个交点标成字母 B（第三象限，字母紧贴交点下方偏左）和 C（第一象限，字母在交点右侧、直线与双曲线夹出的那块空白里），只写字母、不印坐标数值。现代版把 B 的字母放在交点正下方：直线 y=x+2 斜率为 1，左下方那条斜线正压在字母位上。",
         "objects": [
           "pt-B",
           "pt-C"
@@ -108,12 +122,10 @@
     "background": "paper"
   },
   "display": {
-    "layout": "inline",
+    "layout": "scroll",
     "purpose": "instructional",
-    "maxWidthPx": 640,
     "minTextPx": 16,
     "widths": [
-      331,
       640
     ]
   },
@@ -172,12 +184,7 @@
           "at": [
             -6,
             0
-          ],
-          "label": "-6",
-          "fontSize": 34,
-          "labelPlacement": {
-            "position": "S"
-          }
+          ]
         },
         {
           "at": [
@@ -189,12 +196,7 @@
           "at": [
             -4,
             0
-          ],
-          "label": "-4",
-          "fontSize": 34,
-          "labelPlacement": {
-            "position": "S"
-          }
+          ]
         },
         {
           "at": [
@@ -206,12 +208,7 @@
           "at": [
             -2,
             0
-          ],
-          "label": "-2",
-          "fontSize": 34,
-          "labelPlacement": {
-            "position": "S"
-          }
+          ]
         },
         {
           "at": [
@@ -223,12 +220,7 @@
           "at": [
             0,
             0
-          ],
-          "label": "0",
-          "fontSize": 34,
-          "labelPlacement": {
-            "position": "SW"
-          }
+          ]
         },
         {
           "at": [
@@ -240,12 +232,7 @@
           "at": [
             2,
             0
-          ],
-          "label": "2",
-          "fontSize": 34,
-          "labelPlacement": {
-            "position": "S"
-          }
+          ]
         },
         {
           "at": [
@@ -257,12 +244,7 @@
           "at": [
             4,
             0
-          ],
-          "label": "4",
-          "fontSize": 34,
-          "labelPlacement": {
-            "position": "S"
-          }
+          ]
         },
         {
           "at": [
@@ -274,12 +256,7 @@
           "at": [
             6,
             0
-          ],
-          "label": "6",
-          "fontSize": 34,
-          "labelPlacement": {
-            "position": "S"
-          }
+          ]
         },
         {
           "at": [
@@ -315,12 +292,7 @@
           "at": [
             0,
             -6
-          ],
-          "label": "-6",
-          "fontSize": 34,
-          "labelPlacement": {
-            "position": "E"
-          }
+          ]
         },
         {
           "at": [
@@ -332,12 +304,7 @@
           "at": [
             0,
             -4
-          ],
-          "label": "-4",
-          "fontSize": 34,
-          "labelPlacement": {
-            "position": "E"
-          }
+          ]
         },
         {
           "at": [
@@ -349,12 +316,7 @@
           "at": [
             0,
             -2
-          ],
-          "label": "-2",
-          "fontSize": 34,
-          "labelPlacement": {
-            "position": "E"
-          }
+          ]
         },
         {
           "at": [
@@ -372,12 +334,7 @@
           "at": [
             0,
             2
-          ],
-          "label": "2",
-          "fontSize": 34,
-          "labelPlacement": {
-            "position": "W"
-          }
+          ]
         },
         {
           "at": [
@@ -389,12 +346,7 @@
           "at": [
             0,
             4
-          ],
-          "label": "4",
-          "fontSize": 34,
-          "labelPlacement": {
-            "position": "W"
-          }
+          ]
         },
         {
           "at": [
@@ -406,12 +358,7 @@
           "at": [
             0,
             6
-          ],
-          "label": "6",
-          "fontSize": 34,
-          "labelPlacement": {
-            "position": "W"
-          }
+          ]
         },
         {
           "at": [
@@ -423,12 +370,7 @@
           "at": [
             0,
             8
-          ],
-          "label": "8",
-          "fontSize": 34,
-          "labelPlacement": {
-            "position": "W"
-          }
+          ]
         },
         {
           "at": [
@@ -442,23 +384,225 @@
       "id": "label-axis-x",
       "type": "text",
       "at": [
-        7.3,
-        -0.95
+        7.2,
+        -0.88
       ],
       "text": "x",
-      "fontSize": 36,
-      "labelColor": "ink"
+      "fontSize": 22,
+      "labelColor": "ink",
+      "labelPlacement": {
+        "position": "CENTER"
+      }
     },
     {
       "id": "label-axis-y",
       "type": "text",
       "at": [
-        -0.95,
+        -0.7,
         9.3
       ],
       "text": "y",
-      "fontSize": 36,
-      "labelColor": "ink"
+      "fontSize": 22,
+      "labelColor": "ink",
+      "labelPlacement": {
+        "position": "CENTER"
+      }
+    },
+    {
+      "id": "num-x-neg6",
+      "type": "text",
+      "at": [
+        -6,
+        -0.88
+      ],
+      "text": "-6",
+      "fontSize": 20,
+      "labelColor": "ink",
+      "labelPlacement": {
+        "position": "CENTER"
+      }
+    },
+    {
+      "id": "num-x-neg4",
+      "type": "text",
+      "at": [
+        -4,
+        -0.88
+      ],
+      "text": "-4",
+      "fontSize": 20,
+      "labelColor": "ink",
+      "labelPlacement": {
+        "position": "CENTER"
+      }
+    },
+    {
+      "id": "num-x-neg2",
+      "type": "text",
+      "at": [
+        -2,
+        -0.88
+      ],
+      "text": "-2",
+      "fontSize": 20,
+      "labelColor": "ink",
+      "labelPlacement": {
+        "position": "CENTER"
+      }
+    },
+    {
+      "id": "num-x-zero",
+      "type": "text",
+      "at": [
+        -0.5,
+        -0.88
+      ],
+      "text": "0",
+      "fontSize": 20,
+      "labelColor": "ink",
+      "labelPlacement": {
+        "position": "CENTER"
+      }
+    },
+    {
+      "id": "num-x-pos2",
+      "type": "text",
+      "at": [
+        2,
+        -0.88
+      ],
+      "text": "2",
+      "fontSize": 20,
+      "labelColor": "ink",
+      "labelPlacement": {
+        "position": "CENTER"
+      }
+    },
+    {
+      "id": "num-x-pos4",
+      "type": "text",
+      "at": [
+        4,
+        -0.88
+      ],
+      "text": "4",
+      "fontSize": 20,
+      "labelColor": "ink",
+      "labelPlacement": {
+        "position": "CENTER"
+      }
+    },
+    {
+      "id": "num-x-pos6",
+      "type": "text",
+      "at": [
+        6,
+        -0.88
+      ],
+      "text": "6",
+      "fontSize": 20,
+      "labelColor": "ink",
+      "labelPlacement": {
+        "position": "CENTER"
+      }
+    },
+    {
+      "id": "num-y-pos8",
+      "type": "text",
+      "at": [
+        -0.7,
+        8
+      ],
+      "text": "8",
+      "fontSize": 20,
+      "labelColor": "ink",
+      "labelPlacement": {
+        "position": "CENTER"
+      }
+    },
+    {
+      "id": "num-y-pos6",
+      "type": "text",
+      "at": [
+        -0.7,
+        6
+      ],
+      "text": "6",
+      "fontSize": 20,
+      "labelColor": "ink",
+      "labelPlacement": {
+        "position": "CENTER"
+      }
+    },
+    {
+      "id": "num-y-pos4",
+      "type": "text",
+      "at": [
+        -0.7,
+        4
+      ],
+      "text": "4",
+      "fontSize": 20,
+      "labelColor": "ink",
+      "labelPlacement": {
+        "position": "CENTER"
+      }
+    },
+    {
+      "id": "num-y-pos2",
+      "type": "text",
+      "at": [
+        -0.7,
+        2
+      ],
+      "text": "2",
+      "fontSize": 20,
+      "labelColor": "ink",
+      "labelPlacement": {
+        "position": "CENTER"
+      }
+    },
+    {
+      "id": "num-y-neg2",
+      "type": "text",
+      "at": [
+        0.85,
+        -2
+      ],
+      "text": "-2",
+      "fontSize": 20,
+      "labelColor": "ink",
+      "labelPlacement": {
+        "position": "CENTER"
+      }
+    },
+    {
+      "id": "num-y-neg4",
+      "type": "text",
+      "at": [
+        0.85,
+        -4
+      ],
+      "text": "-4",
+      "fontSize": 20,
+      "labelColor": "ink",
+      "labelPlacement": {
+        "position": "CENTER"
+      }
+    },
+    {
+      "id": "num-y-neg6",
+      "type": "text",
+      "at": [
+        0.85,
+        -6
+      ],
+      "text": "-6",
+      "fontSize": 20,
+      "labelColor": "ink",
+      "labelPlacement": {
+        "position": "CENTER"
+      }
     },
     {
       "id": "curve-hyperbola-left",
@@ -536,12 +680,12 @@
         -2.605551275463989
       ],
       "label": "B",
-      "fontSize": 36,
+      "fontSize": 22,
       "stroke": "ink",
       "fill": "ink",
       "labelColor": "ink",
       "labelPlacement": {
-        "position": "SW"
+        "position": "S"
       }
     },
     {
@@ -552,7 +696,7 @@
         4.60555127546399
       ],
       "label": "C",
-      "fontSize": 36,
+      "fontSize": 22,
       "stroke": "ink",
       "fill": "ink",
       "labelColor": "ink",
