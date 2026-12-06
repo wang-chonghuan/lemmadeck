@@ -29,7 +29,17 @@ import normalize as nz
 from artifact_io import write_if_changed
 
 FIGREF = re.compile(r"图\s*\$?\s*(\d+)(?!\d)")
-SEC_NUM = re.compile(r"^\s*(\d+)\s*[.．、]\s*(.+)$")
+# 全角空格也算编号与标题之间的分隔：原书有些选学条目印的是空格而不是点
+# （实测 10c `78$^{*}$　弦长与弦所对的弧长的比的极限`）。
+SEC_NUM = re.compile(r"^\s*(\d+)\s*[.．、\u3000]\s*(.+)$")
+# 印刷标题上的装饰，都不是标题的一部分：原书给选学条目印的角标 `*`／`▼`（页单元
+# 为过字符白名单会写成 `$^{*}$`，整个编号也可能被包进数学里 `$114^{*}$`），以及
+# cap1 偶尔连着写进 h3 的 markdown 加粗 `**`。`reconcile.py` 的 ORDINAL 早就认
+# `*▼`，装订这边没跟上——于是这些条目认领不到目录卡片，`lid` 退回 `x<i>-<slug>`，
+# 课就没有地址，发布器也发不出去。实测盘上 12 门课是这么丢的（8p 7、10c 4、3m 1）。
+EMPHASIS = re.compile(r"^\s*\*\*(.+?)\*\*\s*$", re.S)
+OPTIONAL_MARK = re.compile(r"\$\^\{\*\}\$|\$\^\*\$|\^\{\*\}|(?<=\d)[*\u25bc]")
+MATH_WRAPPED_NUMBER = re.compile(r"^\s*\$(\d+)\$")
 # 原书的小节标题末尾常印一个脚注标记（圈码①之类）。页单元为过字符白名单把它写成
 # LaTeX 上标，于是上标跟着课题进了 book.json 和生产库——实测 `sr_lessons` 里有
 # `48. 行星的运动$^1$`。脚注本身已经是独立的 `foot` 块，标记不该再留在课题里；而且
@@ -95,6 +105,19 @@ def merge_across_pages(stream: list[dict]) -> tuple[list[dict], list[str]]:
     return out, warn
 
 
+def strip_emphasis(text: str) -> str:
+    """剥掉整行的 markdown 加粗。星号是 cap1 的书写噪声，不是印刷事实。"""
+    m = EMPHASIS.match(text)
+    return m.group(1).strip() if m else text
+
+
+def heading_ordinal_text(text: str) -> str:
+    """把印刷标题上的装饰剥掉，只留「编号 + 标题」交给 `SEC_NUM` 认编号。"""
+    text = strip_emphasis(text)
+    text = OPTIONAL_MARK.sub("", text)
+    return MATH_WRAPPED_NUMBER.sub(r"\1", text).strip()
+
+
 def strip_footnote_mark(title: str) -> str:
     """剥掉课题末尾的脚注标记上标。`printed_title` 留原样，印刷事实不丢。"""
     return FOOTNOTE_MARK.sub("", title).strip() or title
@@ -114,12 +137,13 @@ def cut_lessons(
                 pending["h2"] = None
             continue
         if b["kind"] == "h3":
-            title = B.text_of(b)
+            printed = strip_emphasis(B.text_of(b))
+            title = heading_ordinal_text(printed)
             m = SEC_NUM.match(title)
             cur = {"chapter": pending["h1"], "section": pending["h2"],
                    "number": m.group(1) if m else None,
                    "title": strip_footnote_mark(m.group(2).strip() if m else title),
-                   "printed_title": title, "blocks": [],
+                   "printed_title": printed, "blocks": [],
                    "start_page": b["page"], "start_printed": b.get("printed_page")}
             lessons.append(cur)
             continue
