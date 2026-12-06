@@ -30,6 +30,12 @@ from artifact_io import write_if_changed
 
 FIGREF = re.compile(r"图\s*\$?\s*(\d+)(?!\d)")
 SEC_NUM = re.compile(r"^\s*(\d+)\s*[.．、]\s*(.+)$")
+# 原书的小节标题末尾常印一个脚注标记（圈码①之类）。页单元为过字符白名单把它写成
+# LaTeX 上标，于是上标跟着课题进了 book.json 和生产库——实测 `sr_lessons` 里有
+# `48. 行星的运动$^1$`。脚注本身已经是独立的 `foot` 块，标记不该再留在课题里；而且
+# 目录里用 printedName 认领的卡片要求标题**严格相等**，带着标记就认领不上，课就没地址。
+# 只剥「整段数学就是一个数字上标」的那种，`$y=ax^2$`、`$10^3$` 这类真数学不动。
+FOOTNOTE_MARK = re.compile(r"(?:\s*\$\^\{?\d+\}?\$)+\s*$")
 BLOCKREF = re.compile(r"^p(\d+)#(\d+)$")
 OPTIONAL_EXERCISE_IDENTITY_FIELDS = ("source_number", "group_id")
 
@@ -89,6 +95,11 @@ def merge_across_pages(stream: list[dict]) -> tuple[list[dict], list[str]]:
     return out, warn
 
 
+def strip_footnote_mark(title: str) -> str:
+    """剥掉课题末尾的脚注标记上标。`printed_title` 留原样，印刷事实不丢。"""
+    return FOOTNOTE_MARK.sub("", title).strip() or title
+
+
 def cut_lessons(
     stream: list[dict],
     binding_errors: list[dict] | None = None,
@@ -107,7 +118,7 @@ def cut_lessons(
             m = SEC_NUM.match(title)
             cur = {"chapter": pending["h1"], "section": pending["h2"],
                    "number": m.group(1) if m else None,
-                   "title": m.group(2).strip() if m else title,
+                   "title": strip_footnote_mark(m.group(2).strip() if m else title),
                    "printed_title": title, "blocks": [],
                    "start_page": b["page"], "start_printed": b.get("printed_page")}
             lessons.append(cur)
