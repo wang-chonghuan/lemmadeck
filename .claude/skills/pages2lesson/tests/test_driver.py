@@ -834,3 +834,18 @@ class BriefIsSelfContainedTest(unittest.TestCase):
         # 才写的——炸在那里等于整课白跑。
         with self.assertRaises(KeyError):
             p2l.COMMON_DISCIPLINE.format(repo="/repo")
+
+    def test_the_page_brief_spells_out_how_rows_are_counted(self):
+        # `page-0190` 的单元为了找行数判据去 `grep -rn "def printed_lines"`
+        # 读了 `blocks.py` 的源码。判据只有三条，写明就不用读源码。
+        rules = p2l.PAGE_BLOCK_RULES
+        self.assertIn("`↵` 是加一行，不是免一行", rules)
+        self.assertIn("samerow", rules)
+
+    def test_the_figure_rules_give_the_renderer_defaults(self):
+        # `fig-127` 的单元 4 次 grep `render_spec.mjs` 找默认字号。默认是 28，
+        # 刻度 26，而渲染后的门禁量的是实测像素——这三个数写出来就不用翻源码。
+        rules = p2l.FIGURE_SPEC_RULES
+        self.assertIn("28", rules)
+        self.assertIn("minTextPx", rules)
+        self.assertIn("不要去读 `render_spec.mjs` 的源码", rules)

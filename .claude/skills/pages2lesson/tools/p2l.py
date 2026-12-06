@@ -570,6 +570,19 @@ PAGE_BLOCK_RULES = """\
 - 苏联教材用法式区间记号 `]a, b[`，照抄，禁止改成 `(a, b)`
 - 页边、书脊或邻页透出的重复字迹是扫描串页，不是本页内容；对照相邻页确认后不写入块
 
+## 行数对账到底怎么数（写明，别去读 `blocks.py`）
+
+`finalize` 比的是两个数：**行投影数出来的印刷行**（挖掉你认领的 `fig` 框之后）对
+**块体代表的印刷行**。后者的算法就这三条：
+
+- 只有 `h1 h2 h3 p exhead ex cap foot` 计数；`fig` 块一行都不算
+- 一个块体 = `len(行数) + 行里 ↵ 的个数`。**`↵` 是加一行，不是免一行**——
+  一条公式被印刷切成两行、你写成一行加一个 `↵`，它照样算 2 行
+- `samerow` 减 1；`cap samerow` 把自己全部行都减掉（并排图题每行都与邻块同排）
+
+对不上时报「行数对不上：印刷 N 行，块体 M 行」。差 1 行最常见的原因是页底的译者注或
+页码写成了 `p` 而不是 `foot`，或者漏了 `samerow`。
+
 ## 字符白名单（不写明就一定会撞）
 
 能用的只有这些区段：ASCII、Latin-1 补充（`°±×÷`）、希腊、西里尔、通用标点、
@@ -1289,6 +1302,10 @@ FIGURE_SPEC_RULES = r"""
 
 - `canvas.width` / `canvas.height` 都必须是 **320–4096** 的整数（**高度也不能小于 320**）
 - `boundingBox` 是 `[xMin, yMax, xMax, yMin]`，要求 `xMin < xMax` 且 `yMin < yMax`
+- 字号**不写就是默认值**：文字物件 `fontSize` 默认 **28**，刻度标签默认 **26**。
+  渲染后的门禁量的是**实测像素**（`fontSize × 缩放`），要求 ≥ `display.minTextPx`。
+  所以画布大、产品宽度小的时候，默认字号会被缩到门禁以下——那一轮不是坐标的问题，
+  是字号的问题，显式写大一点的 `fontSize`。
 - `display.minTextPx ≥ 16`；`display.widths` 每项 128–1600；
   `layout: inline` 时 `widths` 必须含一个 ≤352 的产品宽度（移动端 331）
 - `display.maxWidthPx`：`instructional` 取 240–960，`decorative` 取 128–240
@@ -1307,6 +1324,7 @@ FIGURE_SPEC_RULES = r"""
   仍 ≥ `minTextPx` 时接受），解不开才失败并报出它试过哪些布局。不要手工调坐标去凑。
 
 更深的字段说明在 `.agents/skills/ld-s10y-image/references/figure-spec.md`。
+**不要去读 `render_spec.mjs` 的源码**——渲染器的默认值和门禁都写在上面了。
 """
 
 
