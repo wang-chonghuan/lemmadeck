@@ -29,9 +29,30 @@ import normalize as nz
 from artifact_io import write_if_changed
 
 FIGREF = re.compile(r"图\s*\$?\s*(\d+)(?!\d)")
-SEC_NUM = re.compile(r"^\s*(\d+)\s*[.．、]\s*(.+)$")
+# 全角空格也算编号与标题之间的分隔：原书有些选学条目印的是空格而不是点
+# （实测 10c `78$^{*}$　弦长与弦所对的弧长的比的极限`）。
+SEC_NUM = re.compile(r"^\s*(\d+)\s*[.．、\u3000]\s*(.+)$")
+# 印刷标题上的装饰，都不是标题的一部分：原书给选学条目印的角标 `*`／`▼`（页单元
+# 为过字符白名单会写成 `$^{*}$`，整个编号也可能被包进数学里 `$114^{*}$`），以及
+# cap1 偶尔连着写进 h3 的 markdown 加粗 `**`。`reconcile.py` 的 ORDINAL 早就认
+# `*▼`，装订这边没跟上——于是这些条目认领不到目录卡片，`lid` 退回 `x<i>-<slug>`，
+# 课就没有地址，发布器也发不出去。实测盘上 12 门课是这么丢的（8p 7、10c 4、3m 1）。
+EMPHASIS = re.compile(r"^\s*\*\*(.+?)\*\*\s*$", re.S)
+OPTIONAL_MARK = re.compile(r"\$\^\{\*\}\$|\$\^\*\$|\^\{\*\}|(?<=\d)[*\u25bc]")
+MATH_WRAPPED_NUMBER = re.compile(r"^\s*\$(\d+)\$")
+# 原书的小节标题末尾常印一个脚注标记（圈码①之类）。页单元为过字符白名单把它写成
+# LaTeX 上标，于是上标跟着课题进了 book.json 和生产库——实测 `sr_lessons` 里有
+# `48. 行星的运动$^1$`。脚注本身已经是独立的 `foot` 块，标记不该再留在课题里；而且
+# 目录里用 printedName 认领的卡片要求标题**严格相等**，带着标记就认领不上，课就没地址。
+# 只剥「整段数学就是一个数字上标」的那种，`$y=ax^2$`、`$10^3$` 这类真数学不动。
+FOOTNOTE_MARK = re.compile(r"(?:\s*\$\^\{?\d+\}?\$)+\s*$")
 BLOCKREF = re.compile(r"^p(\d+)#(\d+)$")
 OPTIONAL_EXERCISE_IDENTITY_FIELDS = ("source_number", "group_id")
+
+# 交付一课只读这一课自己的页，加上一页和下一页。目录给页码，索引给已有的课，
+# 两样都在盘上，所以不缺东西。上限只当绊线：真要读这么多页，说明页码或目录对
+# 不上，报错比静悄悄去读整本强。
+PAGE_WINDOW_MAX = 20
 
 
 def _slug(text: str) -> str:
@@ -84,6 +105,24 @@ def merge_across_pages(stream: list[dict]) -> tuple[list[dict], list[str]]:
     return out, warn
 
 
+def strip_emphasis(text: str) -> str:
+    """剥掉整行的 markdown 加粗。星号是 cap1 的书写噪声，不是印刷事实。"""
+    m = EMPHASIS.match(text)
+    return m.group(1).strip() if m else text
+
+
+def heading_ordinal_text(text: str) -> str:
+    """把印刷标题上的装饰剥掉，只留「编号 + 标题」交给 `SEC_NUM` 认编号。"""
+    text = strip_emphasis(text)
+    text = OPTIONAL_MARK.sub("", text)
+    return MATH_WRAPPED_NUMBER.sub(r"\1", text).strip()
+
+
+def strip_footnote_mark(title: str) -> str:
+    """剥掉课题末尾的脚注标记上标。`printed_title` 留原样，印刷事实不丢。"""
+    return FOOTNOTE_MARK.sub("", title).strip() or title
+
+
 def cut_lessons(
     stream: list[dict],
     binding_errors: list[dict] | None = None,
@@ -98,12 +137,13 @@ def cut_lessons(
                 pending["h2"] = None
             continue
         if b["kind"] == "h3":
-            title = B.text_of(b)
+            printed = strip_emphasis(B.text_of(b))
+            title = heading_ordinal_text(printed)
             m = SEC_NUM.match(title)
             cur = {"chapter": pending["h1"], "section": pending["h2"],
                    "number": m.group(1) if m else None,
-                   "title": m.group(2).strip() if m else title,
-                   "printed_title": title, "blocks": [],
+                   "title": strip_footnote_mark(m.group(2).strip() if m else title),
+                   "printed_title": printed, "blocks": [],
                    "start_page": b["page"], "start_printed": b.get("printed_page")}
             lessons.append(cur)
             continue
@@ -441,6 +481,7 @@ def audit(
     stream: list[dict],
     profile_path: Path,
     exercise_numbering: str = "book",
+    scoped: bool = False,
 ) -> dict:
     """对象级对账。页级像素对账管不到的东西，这里全能看见。"""
     errors, warns = [], []
@@ -483,7 +524,9 @@ def audit(
         if len(seq) != len(set(seq)):
             dup = sorted({n for n in seq if seq.count(n) > 1})
             errors.append(f"题号重复: {dup}")
-        for first_page, last_page in _page_segments({b["page"] for b in stream}):
+        # 缺号是全书级判断：窗口的头尾本来就把号列切断了，窄读时不能当缺号报。
+        for first_page, last_page in (
+                [] if scoped else _page_segments({b["page"] for b in stream})):
             segment_nums = sorted(
                 int(number)
                 for lesson in lessons
@@ -506,7 +549,8 @@ def audit(
 
     fignums = sorted({int(n) for b in stream if b["kind"] == "fig"
                       for n in FIGREF.findall(b.get("label") or "")})
-    for first_page, last_page in _page_segments({b["page"] for b in stream}):
+    for first_page, last_page in (
+            [] if scoped else _page_segments({b["page"] for b in stream})):
         segment_fignums = sorted({
             int(n)
             for b in stream
@@ -785,6 +829,102 @@ def edition_bindings_broken(book: Path, lesson_id: str, new_bytes: bytes) -> lis
     return broken
 
 
+def printed_page_offset(book: Path) -> int | None:
+    """印刷页 → PDF 页的偏移。一册之内恒定（实测 8p=12、7a=6、10c=6、3m=4、9c=7）。"""
+    for page_json in sorted(book.glob("pages/*/page.json")):
+        meta = json.loads(page_json.read_text(encoding="utf-8")).get("meta", {})
+        page, printed = meta.get("page"), meta.get("printed_page")
+        if isinstance(page, int) and isinstance(printed, int):
+            return page - printed
+    return None
+
+
+def lesson_window(book: Path, card_id: str, toc_path: Path,
+                  max_pages: int = PAGE_WINDOW_MAX) -> list[int]:
+    """本课占的 PDF 页，加上一页和下一页。只认目录，不扫全书。"""
+    cards = [card for card in _toc_cards(json.loads(toc_path.read_text(encoding="utf-8")))
+             if isinstance(card.get("page"), int)]
+    cards.sort(key=lambda card: card["page"])
+    here = next((i for i, card in enumerate(cards) if card.get("id") == card_id), None)
+    if here is None:
+        raise ValueError(f"目录里没有卡片 {card_id}：{toc_path}")
+    start = cards[here]["page"]
+    # 下一张卡片起的那一页上半页仍可能是本课的尾巴，所以它也要读进来。
+    following = next((card["page"] for card in cards[here + 1:]
+                      if card["page"] > start), start)
+    offset = printed_page_offset(book)
+    if offset is None:
+        raise ValueError(f"{book} 下没有一页 page.json 能定印刷页偏移")
+    window = list(range(start - 1 + offset, following + 1 + offset + 1))
+    if len(window) > max_pages:
+        # 章末习题集和全书总复习本身就有二三十页，那不是错。其余情况下这么宽的窗口
+        # 意味着偏移算错或目录页码写错，拦住比静悄悄读掉半本书强。
+        raise ValueError(
+            f"{card_id} 要读 {len(window)} 页（印刷页 {start - 1}–{following + 1}），"
+            f"超过上限 {max_pages} 页。先确认页码和目录没写错；这一课确实这么长，"
+            f"加 --max-pages {len(window)} 放行")
+    return window
+
+
+def toc_headings(toc: dict) -> dict[str, tuple[str | None, str | None]]:
+    """卡片 id → (chapter, section)，照目录的层级算。
+
+    目录的层级就是原书印的层级：`contents` 是「编／部分」，它的 `lessons` 是
+    「第N章」，`topics` 是教学条目。所以 chapter 取浅的那层、section 取深的那层
+    （实测 9p `chapter='第一编 热现象 分子物理学'` / `section='第一章…'`，
+    库里 chapter 与 section 都有值的课全是这个形状）。
+
+    只有层级是书本身的事实，和读了哪几页无关；窗口里看不见章标题也照样算得出。
+    """
+    headings: dict[str, tuple[str | None, str | None]] = {}
+
+    def put(card: dict, chapter: str | None, section: str | None) -> None:
+        if isinstance(card.get("id"), str):
+            headings[card["id"]] = (chapter, section)
+
+    for content in toc.get("contents", []):
+        outer = content.get("title")
+        if content.get("kind") != "chapter":
+            # 不挂在任何「编」下面的整册附件（附录、符号表、总复习）自己就是一层。
+            put(content, None, None)
+        for section in content.get("lessons", []):
+            inner = section.get("title")
+            # 这一层本身就是一张卡时（原书没给它编号的教学条目，`_toc_cards` 会把它
+            # 当课收走），它的标题已经是课名了，再抄进 `section` 只是重复。所以只给
+            # chapter——实测 6p 这类课 54 门里 48 门就是 chapter 有值、section 空。
+            put(section, outer, None)
+            for topic in section.get("topics") or []:
+                put(topic, outer, inner)
+    return headings
+
+
+def inherited_headings(
+    book: Path, card_id: str, toc: dict | None = None,
+) -> tuple[str | None, str | None]:
+    """窗口外的 h1/h2 看不见，章节名另外取。
+
+    先认目录：层级是书的事实，一课读哪几页都不改变它，所以这是唯一对新课也成立的
+    来源。盘上已有的课和索引只当回退——它们记的是**上次**抽到了什么，一课第一次
+    交付时两个都是空的，于是 `concept`（发布器把 chapter·section 拼出来的）就空着
+    进了生产库：库里 496 行有 113 行是这么来的。
+    """
+    if toc is not None:
+        chapter, section = toc_headings(toc).get(card_id, (None, None))
+        if chapter or section:
+            return chapter, section
+    existing = book / "lessons" / card_id / "lesson.json"
+    if existing.is_file():
+        doc = json.loads(existing.read_text(encoding="utf-8"))
+        if doc.get("chapter") or doc.get("section"):
+            return doc.get("chapter"), doc.get("section")
+    index_path = book / "book.json"
+    if index_path.is_file():
+        for row in json.loads(index_path.read_text(encoding="utf-8")).get("lessons", []):
+            if (row.get("card_id") or row.get("id")) == card_id:
+                return row.get("chapter"), row.get("section")
+    return None, None
+
+
 def run(
     book: Path,
     toc: Path | None,
@@ -794,26 +934,74 @@ def run(
     exercise_numbering: str = "book",
     allow_rebind: bool = False,
     scope: set[str] | None = None,
+    only: str | None = None,
+    max_pages: int = PAGE_WINDOW_MAX,
 ) -> int:
-    stream = load_stream(book)
+    pages = None
+    if only:
+        if toc is None:
+            print("ERROR: --only 要配 --toc：页码从目录来", file=sys.stderr)
+            return 2
+        try:
+            wanted = set(lesson_window(book, only, toc, max_pages))
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
+        pages = [(page_json, json.loads(page_json.read_text(encoding="utf-8")))
+                 for page_json in sorted(book.glob("pages/*/page.json"))
+                 if page_json.parent.name.isdigit()
+                 and int(page_json.parent.name) in wanted]
+        if not pages:
+            print(f"ERROR: {only} 的页范围（PDF 页 {min(wanted)}–{max(wanted)}）"
+                  "里一页都还没转写", file=sys.stderr)
+            return 2
+        scope = {only}
+        # 前缀不能是 `[assemble]`：那是最后一行完成标记，驱动靠它判断装订真的
+        # 跑完了。这行在最前面打，占用它等于让任何中途退出都报成「装订通过」。
+        print(f"[window] {only}: 只读 PDF 页 "
+              + ", ".join(str(int(pj.parent.name)) for pj, _ in pages)
+              + f"（窗口 {min(wanted)}–{max(wanted)}，共 {len(pages)} 页在盘上）")
+    stream = load_stream(book, pages)
     if not stream:
         print(f"ERROR: {book}/pages 下没有 page.json", file=sys.stderr)
         return 2
 
     merged, warn_merge = merge_across_pages(stream)
     lessons = cut_lessons(merged)
+    toc_warnings: list[str] = []
+    if only:
+        # 窗口外的 h1/h2 看不见，章节名从目录的层级取（STEMROBIN-211）。认领卡片 id
+        # 必须在筛掉邻课之前做：id 是课的地址，不认领就写不出课。
+        chapter, section = inherited_headings(
+            book, only, json.loads(toc.read_text(encoding="utf-8")) if toc else None)
+        for l in lessons:
+            l["chapter"] = l["chapter"] or chapter
+            l["section"] = l["section"] or section
+        toc_warnings = check_toc(
+            lessons, toc, book.name,
+            {b["printed_page"] for b in stream if b.get("printed_page") is not None})
+        lessons = [l for l in lessons if l.get("card_id") == only]
+        if not lessons:
+            print(f"ERROR: 窗口里切不出 {only}——目录认领失败。"
+                  "印刷页或标题与目录不一致，先核对。", file=sys.stderr)
+            for line in toc_warnings:
+                print(f"       {line}", file=sys.stderr)
+            return 2
     for l in lessons:
         l["prose"], l["exercises"] = split_lesson(l, exercise_numbering)
     figure_errors, warn_fig = claim_figures(lessons, merged)
-    report = audit(lessons, merged, profile, exercise_numbering)
+    report = audit(lessons, merged, profile, exercise_numbering, scoped=bool(only))
     report["errors"] = figure_errors + report["errors"]
-    report["warnings"] = warn_merge + warn_fig + report["warnings"]
+    report["warnings"] = warn_merge + warn_fig + toc_warnings + report["warnings"]
     report["unclosed_cards"] = []
     if toc:
         extracted_printed = {
             b["printed_page"] for b in stream if b.get("printed_page") is not None
         }
-        report["warnings"] += check_toc(lessons, toc, book.name, extracted_printed)
+        if not only:
+            report["warnings"] += check_toc(lessons, toc, book.name, extracted_printed)
+        # 收口检查在窗口上照样成立，而且必须留着：窗口特意把下一张卡的首页也读进来，
+        # 就是为了确认本课的内容没有越过边界。漏掉这条检查连续让三课漏题。
         report["unclosed_cards"] = check_card_closure(
             lessons, toc, extracted_printed,
         )
@@ -901,6 +1089,7 @@ def run(
             write_if_changed(d / "lesson.json", pending_lesson_bytes, root=book)
         index.append({"id": lid, "card_id": l.get("card_id"),
                       "title": l["title"], "number": l["number"],
+                      "chapter": l["chapter"], "section": l["section"],
                       "start_printed": l["start_printed"],
                       "prose_blocks": len(l["prose"]),
                       "exercises": len(l["exercises"]), "figures": len(l["figures"])})
@@ -931,10 +1120,40 @@ def run(
             + "。要一起改写就把它们加进 --lesson"
         )
 
+    document = {"book": book.name, "pages": len({b["page"] for b in stream}),
+                "exercise_numbering": exercise_numbering,
+                "lessons": index, "audit": report}
+    if only:
+        # 窄读只看见一门课。索引要并进去，不能用这一门把整册的索引覆盖掉。
+        report["scope"] = [only]
+        report["read_pages"] = sorted({b["page"] for b in stream})
+        previous = (json.loads((book / "book.json").read_text(encoding="utf-8"))
+                    if (book / "book.json").is_file() else {})
+        rows = list(previous.get("lessons", []))
+        at = next((i for i, row in enumerate(rows)
+                   if (row.get("card_id") or row.get("id")) == only), None)
+        if at is None:
+            # 同一印刷页上常有两门课（上半页一门、下半页一门）。不能按页重排——
+            # 页码分不出先后，一排就把阅读顺序打乱了。只插在该去的位置上。
+            start = index[0].get("start_printed")
+            at = next(
+                (i for i, row in enumerate(rows)
+                 if start is not None
+                 and row.get("start_printed") is not None
+                 and row["start_printed"] > start),
+                len(rows))
+            rows[at:at] = index
+        else:
+            rows[at:at + 1] = index
+        document["lessons"] = rows
+        document["pages"] = previous.get("pages") or document["pages"]
+        # 窄读只看见一个窗口，它的对账说不了整册的话。整册那份记录（还有哪些卡片
+        # 没收口、全书多少道题）留着，别让一次交付一课把它抹掉。
+        document["scoped_audit"] = report
+        if previous.get("audit"):
+            document["audit"] = previous["audit"]
     write_if_changed(book / "book.json", (json.dumps(
-        {"book": book.name, "pages": len({b["page"] for b in stream}),
-         "exercise_numbering": exercise_numbering,
-         "lessons": index, "audit": report}, ensure_ascii=False, indent=2) + "\n").encode("utf-8"), root=book)
+        document, ensure_ascii=False, indent=2) + "\n").encode("utf-8"), root=book)
 
     print(f"[assemble] {book.name}: {len({b['page'] for b in stream})} 页 → "
           f"{len(lessons)} 个小节, {report['exercise_count']} 道题, "

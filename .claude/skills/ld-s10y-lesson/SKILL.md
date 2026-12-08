@@ -36,23 +36,32 @@ description: 按书名、章、节、连续编号单元、无编号补充习题�
 
 ## 备料与逐课交付
 
-用户通常只会给一句话：**「抽 5m 第 21–31 页」**或**「抽完 5、6、7 单元」**。
-这句话同时授权把指定且已完整的单元 upsert 到生产内容库。共享源页可一次备料，
-已通过且未变化的阶段不重跑：
+用户通常只会给一句话：**「抽 5m 的 math5-c1-s1-n5」**或**「抽 5m 第 21–31 页」**。
+这句话同时授权把指定且已完整的单元 upsert 到生产内容库。
+
+**一课就是一课。** 要哪一课就只读这一课自己的页，加上一页和下一页 —— `window` 按教材
+目录算出这个清单，`assemble --only` 照它读。整本读是正确性问题，不是性能问题：它把全书
+几百页的像素误读、未接上的开放块、别处的题号空洞全都拉进一次只想交付一课的交付里
+（STEMROBIN-206；8p 实测整本读 19 条红，窄读同一课零条）。
 
 ```bash
 set -e
 P=.claude/skills/ld-s10y-lesson/.venv/bin/python
 S=.claude/skills/ld-s10y-lesson/tools/p2c.py
+T=ssot-resources/soviet10year-textbooks/toc/5m/zh.json
+L=math5-c1-s1-n5
 
-for n in $(seq 21 31); do $P $S prepare --book 5m --page $n; done   # ① 在 .tmp 备料
+PAGES=$($P $S window --book 5m --toc $T --only "$L")    # ⓿ 这一课要读哪几页
+for n in $PAGES; do $P $S prepare --book 5m --page $n; done   # ① 在 .tmp 备料
 #   ② 逐页读 .tmp 中的 page.grid.png/template，把 page.md 写入持久 pages/<page>/
-for n in $(seq 21 31); do $P $S finalize --book 5m --page $n; done  # ③ 收口，必须全绿
+for n in $PAGES; do $P $S finalize --book 5m --page $n; done  # ③ 收口，必须全绿
 
-$P $S assemble  --book 5m --toc ssot-resources/soviet10year-textbooks/toc/5m/zh.json
+$P $S assemble  --book 5m --toc $T --only "$L"
 $P $S vectorize --book 5m
-$P $S assemble  --book 5m --toc ssot-resources/soviet10year-textbooks/toc/5m/zh.json
+$P $S assemble  --book 5m --toc $T --only "$L"
 ```
+
+整本重建索引（很少需要）才省掉 `--only`；那时门禁会把全书还没抽完的地方一并报出来。
 
 下面每次只交付一个已完整单元：
 
@@ -82,6 +91,12 @@ node .claude/skills/ld-s10y-lesson/tools/publish.mjs \
 ```
 
 - `assemble` 的 `--toc` **不能省**：课的 id 是从教材目录认领的，没有它产品里就没有地址
+- `--only` 的窗口默认最多 20 页。章末习题集（`*-ex`）和全书总复习本身就有二三十页，
+  核对页码无误后加 `--max-pages N` 放行；其余情况下这么宽的窗口意味着目录页码写错了
+- `window` 把窗口里还没转写的页打到 stderr。窗口边上缺一页是正常的（书还没抽到那里），
+  `assemble --only` 容得下；缺的是本课自己的页就得先补 ①②③
+- 窄读写 `book.json` 时只并入本课那一行，并把本次对账记在 `scoped_audit`；整册那份
+  `audit` 原样留着 —— 一次交付一课不该把「整册还剩什么没收口」抹掉
 - ③ 和 `assemble` 的对账**不通过就是没做完**，回到 ② 修，不允许放行
 - `finalize` 必须可重复执行：同一 `page.png` 和同一已收口图框要复用上次审计中的精确
   几何信息，禁止再次把精确框当粗框吸附，造成裁图像素和下游 FigureSpec 哈希漂移
@@ -279,6 +294,46 @@ md 里每块前面一行块头声明它是什么；块体里**一行 = 印刷一
 
 ---
 
+## cap0b — 册级公共上下文
+
+```bash
+p2c.py bookctx --book 8p          # 单册
+tools/bookctx.py --book all       # 全部已抽过的册
+```
+
+生成 `artifacts/<book>/context.md`：印刷页偏移、章节层级（卡片 id → chapter/section）、
+题号约定、这册抽到哪儿了。源头是目录，**不要手改**，改完 commit。
+
+存在的理由是子代理的成本。每个单元都是全新子代理，只有自己那份 brief；brief 只给指针
+时它就自己出门找资料——实测 `phy8-c2-s3-n48` 的 `edition` 单元 35 次 Bash 里有
+`grep -rl historical_entities` 全仓库、翻兄弟课、翻别册找先例。而每多一次调用，它那份
+上下文就被原样重读一遍（那一跑 cacheRead 占 96.4%，output 只占 0.57%）。一册的事实与
+读了哪几页无关，所以生成一次、所有 brief 指同一份。
+
+## cap0c — 盘 / 索引 / 库 三方对账
+
+```bash
+node ssot-resources/soviet10year-textbooks/ledger.mjs     # 有漂移退出码 1
+```
+
+一课要在产品里能点开，三样得同时成立：产物在盘上、`book.json` 认得它、`sr_lessons`
+有它的行。这三样谁都不比对谁——`validate.py` 查一册的形状，`reconcile.py` 查印刷目录
+有没有被漏抽，都只看盘上。于是「这套书有多少课」会出现几个互不相同的数（实测
+2026-12-06 修之前：索引 513 / validate 510 / 盘上 530 / 库里 497）。
+
+四类漂移分开报，因为后果不同：
+
+- **没有地址** —— 产物的 `card_id` 为空。发布器按卡片 id 写行，没有地址就发不出去
+- **盘上有、索引没有** —— 索引是别的工具的入口，它看不见这一课
+- **索引有、盘上没有** —— 索引指向不存在的产物
+- **库里有、盘上没有** —— 产品里有内容，源头没了。这一类最要紧，也最不好修
+- **正文没抽全** —— `lesson.json` 看着齐全，正文却只有 1/5。整本抽取时代的遗留：
+  `assemble` 把当时凑巧转写了的那几页拼成一课。一课的正文页是「它起的那页到下一张卡
+  起的那页之前」；下一张卡起的那页是收口页，两课共用，缺它不算截断
+
+「未入库」只是进度，不算漂移；截断只有**已入库**的才算漂移（产品里摆着截断的课文）。
+索引烂了用 `p2c.py reindex --book <书>` 从盘上重建；截断只能把缺的页转写出来再装订。
+
 ## cap2 — 跨页装订
 
 ```bash
@@ -288,7 +343,21 @@ p2c.py assemble --book 5m [--toc <toc.json>]
 四步纯拼接，不需要再猜（cap1 已经把类型和 open/cont 标好了）：
 
 1. **合流** —— `open` 的块与后面 `cont` 的块接成一个对象
-2. **切单元** —— `h3` 开一个单元，`h1`/`h2` 是它的祖先标题
+2. **切单元** —— `h3` 开一个单元，`h1`/`h2` 是它的祖先标题。窄读（`--only`）的窗口里
+   看不到章标题，`chapter`/`section` 改从**目录的层级**取：浅的那层（编／部分）进
+   `chapter`，原书印的「第N章」进 `section`；本身就是那一层的卡片只给 `chapter`。
+   层级是书的事实，与读了哪几页无关，所以新课第一次交付也算得出来
+   （STEMROBIN-211。以前只回退到「这张卡以前交付过的 lesson.json」，新课那里是空的，
+   于是发布器拼出来的 `concept` 空着进库——实测 `sr_lessons` 496 行里 113 行如此）。
+   标题末尾的脚注标记（页单元为过白名单写成的 `$^{n}$`）从 `title` 里剥掉，`printed_title`
+   留原样：脚注本身已经是独立的 `foot` 块，而目录里用 `printedName` 认领的卡片要求
+   标题严格相等，带着标记就认领不上。只剥「整段数学就是一个数字上标」的那种，
+   `$y=ax^2$` 这类真数学不动（实测库里 22 个带 `$` 的标题只有 1 个是脚注标记）。
+   编号前后的印刷装饰同样要剥掉才认得出编号：选学角标 `*` / `▼`（页单元会写成
+   `$^{*}$`，整个编号也可能被包进数学 `$114^{*}$`）、cap1 偶尔连着写进 h3 的
+   markdown 加粗 `**`，以及用全角空格代替点的分隔。认不出编号就只能按页认领目录
+   卡片，页上不止一张卡时就认领不到，`lid` 退回 `x<i>-<slug>`——课没有地址，
+   发布器也发不出去。实测盘上 33 门课受此影响（11 门已经退化成 `x*` 目录）
 3. **分流** —— `ex`/`exhead` 进习题，其余进课文（块类型已经说明了一切）
 4. **认领图** —— 真正文提到的图留在正文；只被练习引用的图和图题必须移出正文
    图号可为普通数字或 `$...$` 包装数字；装订后核对每道读图题的 `figure_refs`，不能只数全书图。

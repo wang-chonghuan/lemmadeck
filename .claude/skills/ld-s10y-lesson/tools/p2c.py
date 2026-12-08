@@ -503,7 +503,35 @@ def cmd_assemble(a) -> int:
                         work=Path(a.work) / a.book,
                         exercise_numbering=_exercise_numbering(a),
                         allow_rebind=a.allow_rebind,
-                        scope=set(a.lesson) if getattr(a, "lesson", None) else None)
+                        scope=set(a.lesson) if getattr(a, "lesson", None) else None,
+                        only=getattr(a, "only", None),
+                        max_pages=a.max_pages or assemble.PAGE_WINDOW_MAX)
+
+
+def cmd_bookctx(a) -> int:
+    """生成一册的公共上下文。brief 指向它，单元就不用去翻别的课找先例。"""
+    import bookctx
+    return bookctx.main(["--book", a.book])
+
+
+def cmd_window(a) -> int:
+    """这一课要读哪几页。prepare/finalize 照这个清单跑，不多读一页。"""
+    import assemble
+    book = _book_dir(a)
+    try:
+        window = assemble.lesson_window(book, a.only, Path(a.toc),
+                                        a.max_pages or assemble.PAGE_WINDOW_MAX)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    done = {int(d.name) for d in (book / "pages").glob("[0-9]*") if d.name.isdigit()
+            and (d / "page.json").is_file()}
+    print(" ".join(str(page) for page in window))
+    missing = [page for page in window if page not in done]
+    print(f"# {a.only}: {len(window)} 页；还没转写 {len(missing)} 页"
+          + (f"：{' '.join(str(p) for p in missing)}" if missing else ""),
+          file=sys.stderr)
+    return 0
 
 
 def cmd_reindex(a) -> int:
@@ -1156,7 +1184,25 @@ def main() -> int:
                    help="允许重写已发布 edition 所绑定的 lesson.json（会打断绑定，确认要重新改写时才用）")
     p.add_argument("--lesson", action="append",
                    help="本次交付的课；给了就只写这几门，别的课算出来有变化只报不写")
+    p.add_argument("--only", default=None,
+                   help="交付一课：只读这一课自己的页加上一页和下一页（页码取自 --toc），"
+                        "只写这一课")
+    p.add_argument("--max-pages", type=int, default=None,
+                   help="--only 的页数上限（默认 20）；章末习题集这类真的更长，核对后加大")
     p.set_defaults(fn=cmd_assemble)
+
+    p = sub.add_parser("bookctx", help="生成一册的公共上下文 context.md（供 brief 引用）")
+    # 全册一次生成走 `tools/bookctx.py --book all`：p2c 的 validate_book 只认
+    # manifest 里的单册代号，`all` 到不了这里。
+    p.add_argument("--book", required=True, help="书册代号")
+    p.set_defaults(fn=cmd_bookctx)
+
+    p = sub.add_parser("window", help="这一课要读哪几页（本课的页 + 上一页 + 下一页）")
+    common(p, page=False)
+    p.add_argument("--toc", required=True)
+    p.add_argument("--only", required=True, help="课的卡片 id")
+    p.add_argument("--max-pages", type=int, default=None)
+    p.set_defaults(fn=cmd_window)
 
     p = sub.add_parser("reindex", help="从已保留原课重建索引，不重写课件")
     common(p, page=False)

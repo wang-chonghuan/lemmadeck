@@ -39,6 +39,27 @@ $P $L run --book 3m --lesson math3-c1-ex5
 全新子代理只看到自己那份 brief 和自己那张图，做完把文件写在磁盘上、
 把两行结论还回来。页面图不进主会话，brief 也不进。
 
+## 第一条半：brief 给内容，不给指针
+
+单元是全新子代理：**brief 里没有的东西，它就出门找**。实测 `phy8-c2-s3-n48` 的
+`edition` 单元 35 次 Bash 大半是 `grep -rl historical_entities` 全仓库、翻兄弟课
+`n43`/`n51`、翻 `4m` 找先例。而每多一次调用，它那份上下文就被原样重读一遍——
+那一跑 cacheRead 占 96.4%，output 只占 0.57%，付的几乎全是重读。
+
+所以 brief 里现在直接写着（STEMROBIN-211）：
+
+- profile 的 `forbidden_terms` / `forbidden_person_names` **全文抄进去**，不给路径
+- `historical_entities`、`numeric_changes`、`section_breaks` 三个申报字段各配一份
+  **实例 JSON**，取自已发布的真课，照抄形状即可
+- 页级的**字符白名单**和脚注标记写法（圈码 `①` 被拒，写 `$^{1}$`）
+- 本课在目录里的章/节，和一句「一册的其余事实在 `artifacts/<book>/context.md`」
+
+纪律里多了一条：**不要去翻别的课的产物找先例**。别的课是上一次抽取的结果，不是规则，
+而且可能是错的。
+
+册级公共上下文由 `p2c.py bookctx --book <册>` 生成（见 `ld-s10y-lesson` 的 cap0b），
+是持久文件，入库；新开一册先生成它。
+
 ## 第二条：单元不自检，校验归驱动
 
 **每份 brief 都写着「写完就回报，不要跑校验器、不要改到绿为止」。** 这不是省事，
@@ -166,7 +187,9 @@ $P $L status --book 3m --lesson math3-c1-ex5      # 只看进度，什么都不�
 ## 纪律
 
 - **零付费图像调用。** 驱动遇到 `mode: generated`（Azure gpt-image-2）直接硬停并报告。
-- **不动别的课，但要看清这条防线的边界。** `assemble` 是全书重算。驱动在装订前后各取
+- **不动别的课，但要看清这条防线的边界。** 驱动传 `--only`：装订只读本课自己的页加上
+  一页和下一页，也只写本课（STEMROBIN-206）。下面这套还原防线因此很少再触发，但留着
+  —— 边界页上的下一节仍会被切出来。驱动在装订前后各取
   一次 `git status --porcelain -uall`，只处理「之前干净、之后脏」的文件——
   别人正在改的东西不碰。其中：
   - 别的课 `lessons/<other>/` 或 `editions/*/lessons/<other>/` 下**已跟踪**文件被改动
@@ -176,12 +199,14 @@ $P $L status --book 3m --lesson math3-c1-ex5      # 只看进度，什么都不�
     目录（3m 实测产出了 `x7-多位数的加法和减法`，带 4 道题）。它会跟着这次交付进 commit，
     **怎么处置要人决定**，驱动只负责让你看见。
   - `figures/`、`pages/`、`book.json` 不在这条防线内（它们本来就是全书共享的）。
+    窄读写 `book.json` 时只并入本课那一行，整册的 `audit` 原样留着。
 
   已发布课程另有 rebind 防线：`assemble` 发现重算结果与已发布 edition 的
   `source.sha256` 不符时，保留该课全部原文件并报错，只有 `--allow-rebind` 才放行
   （驱动从不传它）。
-- **对账按本次交付的那张卡作用域。** `assemble` 的退出码带着全书的既有失败，
-  判据取 `book.json` 的 audit，只有提到本卡的才拦。
+- **对账按本次交付的那张卡作用域。** 窄读之后 `assemble` 的红基本就是本课自己的了
+  （8p 实测：整本读 19 条红，窄读 phy8-c2-s3-n43 零条），但判据仍取 `book.json` 的 audit 并只拦提到
+  本卡的 —— 窗口边上那一页仍属于别的课。
 - **python 用 `ld-s10y-lesson/.venv`。** 本技能不自带环境、不装依赖。
 - **预检不是终点。** 驱动自己先跑一次 `publish --dry`，通过后默认真实写库；
   只有 `--no-publish` 会停在预检，那时入库命令由人执行。生成了文件、

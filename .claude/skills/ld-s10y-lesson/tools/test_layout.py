@@ -154,3 +154,57 @@ class MarginSpeckSplitsRowsTests(unittest.TestCase):
             "页边黑斑把两行正文判成了一个分式行——这一页会静默少算一行，"
             "而行数对账是页级唯一的完整性硬证据",
         )
+
+
+class SparseSpeckBandTests(unittest.TestCase):
+    """8p 印刷页 73：下边距里一团扫描浮尘自己算了一行，行数对账差一行。
+
+    实测那条带 y1886–1893：高 8px（本页行高中位 48px），x25–445（正文左边界在
+    x≈250），全带只有 103 个墨点、3 个连通域 —— 左页边一团 17×8 的污渍加两个点，
+    裁图目视确认没有铅字。三个已有判据都够不着：`featherweight` 要 ≤7.05px，
+    过宽判据要 >0.7×content_w，过窄判据要 <0.05×content_w。
+
+    光按高度放宽阈值不行：分数线和分隔横线一样矮，却是印出来的真行（实测
+    6-8g p0161 6px、7a p0010 7px、9p p0047 7px、9p p0149 11px，全语料上按
+    0.25×行高一刀切会把这四条连同 6-8g p0172 的「0°」下沿一起掉掉）。区别在
+    墨连不连成一道：横线的最宽连通域占带宽 0.66–1.00，浮尘只占 0.04–0.06。
+    """
+
+    @staticmethod
+    def _row(ink, y, x0, count, h=48, w=40, pitch=48):
+        for index in range(count):
+            left = x0 + index * pitch
+            ink[y:y + h, left:left + w] = True
+
+    def _page(self):
+        ink = np.zeros((2580, 1695), dtype=bool)
+        for index in range(12):
+            self._row(ink, 300 + index * 120, 265, 24)
+        return ink
+
+    def _count(self, ink):
+        cols = ink.any(axis=0).nonzero()[0]
+        return len(layout.line_bands(ink, int(cols[-1] - cols[0] + 1)))
+
+    def test_a_sparse_speck_band_is_not_a_line(self):
+        """散碎的浮尘不是行。"""
+        clean = self._page()
+        dirty = self._page()
+        # 实测那条带的形状：一团 17×8 的污渍加两个墨点。带宽取 300px，让两个
+        # 宽度判据都够不着（过宽要 >0.3×content_w≈343，过窄要 <0.05×≈57），
+        # 判定只能落在新加的那条上。
+        dirty[1886:1894, 300:317] = True
+        dirty[1888:1891, 594:597] = True
+        dirty[1888:1891, 599:602] = True
+
+        self.assertEqual(self._count(dirty), self._count(clean),
+                         "页边浮尘被数成了一行")
+
+    def test_a_rule_of_the_same_height_is_still_a_line(self):
+        """一样矮的分数线是行，不能跟着掉。"""
+        clean = self._page()
+        ruled = self._page()
+        ruled[1886:1894, 300:602] = True    # 同高同宽，但墨连成一道
+
+        self.assertEqual(self._count(ruled), self._count(clean) + 1,
+                         "分数线被当成浮尘掉了")

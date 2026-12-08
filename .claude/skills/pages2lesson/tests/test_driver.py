@@ -740,3 +740,112 @@ class ReportTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AssembleCompletionMarkerTest(unittest.TestCase):
+    """装订的完成标记要认整行，不能认裸前缀。
+
+    实测踩过：窄读加了一行 `[assemble] <课>: 只读 PDF 页 …`，打在最前面。它也以
+    `[assemble]` 开头，于是**任何**中途退出都被判成「装订跑完了」——那一次
+    `assemble` 明明打了「目录认领失败」并退出 2，P2 却报 ✓，磁盘上没有这一课的
+    lesson 目录，`book.json` 还停在上一课。靠下一步崩了才暴露。
+    """
+
+    DONE = "[assemble] 8p: 4 页 → 1 个小节, 3 道题, 2 张编号插图"
+
+    def test_the_final_line_means_done(self) -> None:
+        self.assertTrue(p2l._assemble_completed(self.DONE, "8p"))
+        self.assertTrue(p2l._assemble_completed(f"别的输出\n{self.DONE}\n", "8p"))
+
+    def test_a_progress_line_wearing_the_prefix_is_not_done(self) -> None:
+        """这正是踩过的那一次：窄读的进度行一度就长这样，打在最前面。"""
+        output = ("[assemble] phy8-c1-s2-n14: 只读 PDF 页 72, 73（窗口 71–75）\n"
+                  "ERROR: 窗口里切不出 phy8-c1-s2-n14——目录认领失败。\n")
+        self.assertFalse(p2l._assemble_completed(output, "8p"),
+                         "带 [assemble] 前缀的进度行被当成了完成标记")
+
+    def test_the_current_progress_line_is_not_done(self) -> None:
+        output = ("[window] phy8-c1-s2-n14: 只读 PDF 页 72, 73\n"
+                  "ERROR: 窗口里切不出 phy8-c1-s2-n14——目录认领失败。\n")
+        self.assertFalse(p2l._assemble_completed(output, "8p"))
+
+    def test_another_books_completion_is_not_done(self) -> None:
+        self.assertFalse(p2l._assemble_completed(self.DONE, "7a"))
+
+    def test_no_output_at_all_is_not_done(self) -> None:
+        self.assertFalse(p2l._assemble_completed("", "8p"))
+
+
+class BriefIsSelfContainedTest(unittest.TestCase):
+    """STEMROBIN-211：brief 给内容，不给指针。
+
+    单元是全新子代理：brief 里没有的东西，它就出门找。实测
+    `phy8-c2-s3-n48` 的 `edition` 单元 35 次 Bash 大半是 `grep -rl
+    historical_entities` 全仓库、翻兄弟课 `n43`/`n51`、翻 `4m` 找先例；而每多一次
+    调用，它那份上下文就被原样重读一遍（那一跑 cacheRead 占 96.4%，output 0.57%）。
+    """
+
+    def _edition_brief(self) -> str:
+        args = Namespace(book="8p", edition="modern-us-neutral")
+        plan = {"card": "phy8-c2-s3-n48", "title": "行星的运动",
+                "pdf_pages": [193, 194], "printed_offset": -12}
+        return p2l._edition_brief_body(args, plan, p2l._edition_paths(args, plan))
+
+    def test_the_forbidden_terms_are_spelled_out_not_pointed_at(self):
+        brief = self._edition_brief()
+        self.assertIn("卢布", brief)
+        self.assertIn("阿廖沙", brief)
+        # 指针留着可以，但不能是「先读它一眼」那种必须先 cat 一次的写法
+        self.assertNotIn("先读它一眼", brief)
+
+    def test_the_declaration_fields_come_with_a_worked_example(self):
+        brief = self._edition_brief()
+        for field in ("historical_entities", "numeric_changes", "section_breaks"):
+            self.assertIn(field, brief)
+        self.assertIn('"source_term"', brief)
+        self.assertIn('"from": "1787"', brief)
+
+    def test_the_example_json_has_no_doubled_braces(self):
+        # brief 的 body 是 f-string，JSON 实例里的花括号必须在源码里加倍；
+        # 漏了会 IndexError，多了会把 `{{` 原样发给单元。两边都只能靠这条看出来。
+        brief = self._edition_brief()
+        self.assertNotIn("{{", brief)
+        self.assertNotIn("}}", brief)
+
+    def test_the_lessons_place_in_the_book_is_in_the_brief(self):
+        # 窄读的窗口里看不到章标题，但层级是目录给的，算得出来。
+        self.assertIn("第六章", self._edition_brief())
+
+    def test_the_page_brief_spells_out_the_charset_whitelist(self):
+        # 这一课唯一的返工：`白名单外字符 ①(U+2460)`，多付一个子代理。规则里
+        # 一个字都没提过白名单，也没说脚注标记该怎么写。
+        rules = p2l.PAGE_BLOCK_RULES
+        self.assertIn("①", rules)
+        self.assertIn("$^{1}$", rules)
+        self.assertNotIn("{{", rules)
+
+    def test_the_discipline_block_points_at_the_book_context(self):
+        text = p2l.COMMON_DISCIPLINE.format(repo="/repo", book="8p")
+        self.assertIn("artifacts/8p/context.md", text)
+        self.assertIn("不要去翻别的课的产物找先例", text)
+
+    def test_the_discipline_block_still_needs_the_book(self):
+        # `{book}` 是后加的占位符。漏传会 KeyError，而 brief 是在 gate 停下来的那一刻
+        # 才写的——炸在那里等于整课白跑。
+        with self.assertRaises(KeyError):
+            p2l.COMMON_DISCIPLINE.format(repo="/repo")
+
+    def test_the_page_brief_spells_out_how_rows_are_counted(self):
+        # `page-0190` 的单元为了找行数判据去 `grep -rn "def printed_lines"`
+        # 读了 `blocks.py` 的源码。判据只有三条，写明就不用读源码。
+        rules = p2l.PAGE_BLOCK_RULES
+        self.assertIn("`↵` 是加一行，不是免一行", rules)
+        self.assertIn("samerow", rules)
+
+    def test_the_figure_rules_give_the_renderer_defaults(self):
+        # `fig-127` 的单元 4 次 grep `render_spec.mjs` 找默认字号。默认是 28，
+        # 刻度 26，而渲染后的门禁量的是实测像素——这三个数写出来就不用翻源码。
+        rules = p2l.FIGURE_SPEC_RULES
+        self.assertIn("28", rules)
+        self.assertIn("minTextPx", rules)
+        self.assertIn("不要去读 `render_spec.mjs` 的源码", rules)
